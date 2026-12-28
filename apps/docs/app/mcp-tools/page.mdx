@@ -127,14 +127,21 @@ To check what your app really writes, the agent calls `start_recording` with `{ 
 | --- | --- |
 | `state` | `done`, or `reading` while Rowkery still reads the tables after the stop. The agent calls again for the rows |
 | `ended` | `stopped`, `time limit` after 10 minutes, or `connection lost` with why |
-| `tables` | Each table written to, how many of its rows are listed, and `notes` on what can't be |
+| `tables` | In the first answer only: each table written to, how many of its rows are listed, and `notes` on what can't be |
 | `moments` | The writes, grouped by when they happened. `at_s` is seconds since the start |
 | `change` | `added`, `changed`, `removed`, `added, then removed`, or `saved again, same values` |
 | `row`, `key`, `was`, `now` | An added or removed row without its NULLs. For a changed one, its key and the columns that changed. Values are text |
 | `next_skip` | Only there when the answer stopped at 64 KB: the `skip` to send for the rest |
+| `notes` | Only there when text was cut, tables were too many to list, or the `table` asked for has nothing to show |
 | `not_shared` | How many tables you haven't shared were written to. They aren't named |
 
-A recording can't show more than the agent may read. A table has to be shared both when the recording starts and when its rows are read, and a column marked sensitive at either time comes back as a stand-in. A table is left out if one of its sensitive columns was renamed or removed in between. [Recording](/recording-writes/#with-your-agent) has the rest.
+A recording can't show more than the agent may read. A table has to be shared both when the recording starts and when its rows are read, and a column marked sensitive at either time comes back as a stand-in. That holds for a column that got a new name, too. A table with a sensitive column is left out when Rowkery can't tell which column is which any more, such as after one was removed. On SQLite, a table made while recording is left out if a hidden one, or one with a sensitive column, disappeared: it could be the same table renamed.
+
+For short text and whole numbers, the stand-in is the one `query` gives. For text over 2,000 characters, binary values and some decimals it can differ.
+
+On Postgres, `stop_recording` takes about 10 seconds, because the server's own counters are that slow to settle.
+
+ [Recording](/recording-writes/#with-your-agent) has the rest.
 
 ## Example: a proposed change
 

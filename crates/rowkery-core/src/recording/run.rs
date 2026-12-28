@@ -189,6 +189,12 @@ impl Recording {
         p.begun && p.phase == RecordingPhase::Done
     }
 
+    /// Its phase, once it has begun.
+    pub fn phase(&self) -> Option<RecordingPhase> {
+        let p = self.progress.lock().ok()?;
+        p.begun.then_some(p.phase)
+    }
+
     /// How it's going, with the report unless `seen` is its revision.
     pub fn state(&self, seen: Option<u64>) -> Option<RecordingState> {
         let p = self.progress.lock().ok()?;

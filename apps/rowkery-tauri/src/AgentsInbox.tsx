@@ -955,7 +955,7 @@ function CallRow({
       : e.tool === "sessions" && e.rows !== undefined
         ? `${e.rows} ${e.rows === 1 ? "session" : "sessions"}`
         : e.tool === "stop_recording" && e.rows !== undefined
-          ? `${e.rows} ${e.rows === 1 ? "row" : "rows"} written`
+          ? `${e.rows} ${e.rows === 1 ? "row" : "rows"} returned`
           : "");
   return (
     <button

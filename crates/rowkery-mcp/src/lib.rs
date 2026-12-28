@@ -254,13 +254,13 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "start_recording",
-            "Record every row any program adds, changes or removes in a database, until stop_recording or 10 minutes. Use it to check what an app or a test really writes. It only reads, and it records everyone's writes, not just your app's. While it runs, Postgres can't clean up old row versions, so stop it as soon as you're done, and don't use it on a busy production database. One at a time; the last one's rows are gone when a new one starts.",
+            "Record every row any program adds, changes or removes in a database, until stop_recording or 10 minutes. Use it to check what an app or a test really writes. It only reads, and it records everyone's writes, not just your app's. While it runs, Postgres can't clean up old row versions, and a SQLite file in WAL mode can't shrink its log, so stop it as soon as you're done, and don't use it on a busy production database. One at a time; the last one's rows are gone when a new one starts.",
             json!({ "connection": connection, "database": database }),
             &["connection"],
         ),
         tool(
             "stop_recording",
-            "Stop the recording and list what was written, grouped by time (at_s, seconds since the start): added and removed rows with their values (NULLs left out), changed rows with key, was and now. Values come as text. On tables not shared with you, writes are only mentioned; masked columns stay masked. If state is reading, call it again. An answer stops at 64 KB: next_skip says where to go on.",
+            "Stop the recording and list what was written, grouped by time (at_s, seconds since the start): added and removed rows with their values (NULLs left out), changed rows with key, was and now. Values come as text. On tables not shared with you, writes are only mentioned; masked columns stay masked (for short text and whole numbers, with the stand-in query gives). On Postgres it takes about 10 seconds, for the server's last counters. If state is reading, call it again. An answer stops at 64 KB: next_skip says where to go on, and tables is only in the first.",
             json!({ "connection": connection, "database": database,
                     "table": { "type": "string", "description": "List only this table's rows" },
                     "skip": { "type": "integer", "minimum": 0, "description": "Leave out this many rows: next_skip from the last answer" } }),
@@ -422,17 +422,7 @@ impl RowkeryMcp {
                 .iter()
                 .any(|c| c.allow_mcp() && c.id() == id)
         });
-        // One that is starting now was shared a moment ago; the next call
-        // looks again.
-        if let Ok(mut slot) = self.recording.try_lock() {
-            let shared = |held: &recording::Held| {
-                config
-                    .connections
-                    .iter()
-                    .any(|c| c.allow_mcp() && c.id() == held.connection())
-            };
-            slot.take_if(|held| !shared(held));
-        }
+        recording::forget_unshared(&self.recording, config);
     }
 
     /// Drops the target's store once a call leaves it holding nothing and

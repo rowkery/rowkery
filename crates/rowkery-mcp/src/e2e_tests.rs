@@ -3005,11 +3005,14 @@ async fn a_recording_shows_writes_on_shared_tables_only() {
     let setup = open_session(ID.into(), pg_config()).await.expect("connect");
     let run = async |sql: &str| session_execute(&setup, sql).await.expect("write");
     run(
-        "DROP TABLE IF EXISTS mcp_rec_users, mcp_rec_log, mcp_rec_child, mcp_rec_events CASCADE;
+        "DROP TABLE IF EXISTS mcp_rec_users, mcp_rec_log, mcp_rec_child, mcp_rec_events, mcp_rec_case, mcp_rec_open, mcp_rec_open_old CASCADE;
          CREATE TABLE mcp_rec_users (id int PRIMARY KEY, name text, email text,
            domain text GENERATED ALWAYS AS (split_part(email, '@', 2)) STORED);
          CREATE TABLE mcp_rec_log (id int PRIMARY KEY, line text);
          CREATE TABLE mcp_rec_child (extra text) INHERITS (mcp_rec_log);
+         CREATE TABLE mcp_rec_case (id int PRIMARY KEY, email text, \"Email\" text);
+         CREATE TABLE mcp_rec_open (id int PRIMARY KEY, line text);
+         INSERT INTO mcp_rec_log VALUES (5, 'hidden');
          CREATE TABLE mcp_rec_events (id int, email text) PARTITION BY LIST (id);
          CREATE TABLE mcp_rec_events_1 PARTITION OF mcp_rec_events FOR VALUES IN (1);
          INSERT INTO mcp_rec_users VALUES (1, 'Ann', 'ann@x.y'), (2, 'Bo', 'bo@x.y')",
@@ -3023,6 +3026,7 @@ async fn a_recording_shows_writes_on_shared_tables_only() {
         vec![
             "public.mcp_rec_users.email".to_string(),
             "public.mcp_rec_events.email".to_string(),
+            "public.mcp_rec_case.Email".to_string(),
         ],
     )]
     .into();
@@ -3035,7 +3039,8 @@ async fn a_recording_shows_writes_on_shared_tables_only() {
          DELETE FROM mcp_rec_users WHERE id = 2;
          INSERT INTO mcp_rec_log VALUES (1, 'hidden');
          INSERT INTO mcp_rec_child VALUES (2, 'hidden', 'hidden');
-         INSERT INTO mcp_rec_events VALUES (1, 'part@secret.z')",
+         INSERT INTO mcp_rec_events VALUES (1, 'part@secret.z');
+         INSERT INTO mcp_rec_case VALUES (1, 'open', 'case@secret.z')",
     )
     .await;
     let out = call(&mcp, "stop_recording", on()).await.expect("stop");
@@ -3051,12 +3056,29 @@ async fn a_recording_shows_writes_on_shared_tables_only() {
         .flat_map(|m| m["changes"].as_array().expect("changes"))
         .filter(|c| c["table"].as_str().is_some_and(|t| t.contains("mcp_rec")))
         .collect();
-    assert_eq!(changes.len(), 3, "{text}");
+    assert_eq!(changes.len(), 4, "{text}");
     assert_eq!(changes[0]["key"], json!({ "id": "1" }));
     assert!(changes[0]["was"]["domain"].to_string().contains("masked:"));
     assert_eq!(changes[1]["row"]["name"], "Bo");
     assert_eq!(changes[2]["table"], "public.mcp_rec_events_1");
     assert!(changes[2]["row"]["email"].to_string().contains("masked:"));
+    assert_eq!(changes[3]["row"]["email"], "open");
+    // Renamed: judged by what they were as well.
+    call(&mcp, "start_recording", on()).await.expect("start");
+    run("ALTER TABLE mcp_rec_users DROP COLUMN domain;
+         ALTER TABLE mcp_rec_users RENAME COLUMN email TO email_old;
+         ALTER TABLE mcp_rec_users ADD COLUMN email text;
+         DELETE FROM mcp_rec_users WHERE id = 1;
+         ALTER TABLE mcp_rec_open RENAME TO mcp_rec_open_old;
+         DROP TABLE mcp_rec_child;
+         ALTER TABLE mcp_rec_log RENAME TO mcp_rec_open;
+         DELETE FROM mcp_rec_open WHERE id = 5")
+    .await;
+    let out = call(&mcp, "stop_recording", on()).await.expect("stop");
+    let text = out.to_string();
+    for kept_back in ["secret.z", "hidden"] {
+        assert!(!text.contains(kept_back), "{text}");
+    }
     // It lets go of the server.
     let mut open = json!(null);
     rowkery_core::db::postgres::session_query_stream(
@@ -3071,5 +3093,6 @@ async fn a_recording_shows_writes_on_shared_tables_only() {
     .await
     .expect("activity");
     assert_eq!(open, "Int(0)");
-    run("DROP TABLE mcp_rec_users, mcp_rec_log, mcp_rec_child, mcp_rec_events CASCADE").await;
+    run("DROP TABLE mcp_rec_users, mcp_rec_open, mcp_rec_open_old, mcp_rec_events, mcp_rec_case")
+        .await;
 }

@@ -5,17 +5,19 @@
 //!
 //! A recording holds rows as they were, so what may be shown is judged
 //! twice: by the sharing and schema at its start, and by those at the
-//! answer. A table or column kept back at either is kept back.
+//! answer, each by the names of its time. What is kept back at either is
+//! kept back.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use rowkery_core::config::AppConfig;
 use rowkery_core::connections::ConnectionRecord;
 use rowkery_core::db::postgres::open_session;
 use rowkery_core::db::{DriverError, SchemaCatalog};
 use rowkery_core::recording::{
-    ChangeKind, Engine, RecordedChange, RecordedTable, Recording, RecordingEnd, RecordingPhase,
-    RecordingState, TableState, TIME_LIMIT,
+    ChangeKind, Engine, RecordedChange, RecordedColumn, RecordedTable, Recording, RecordingEnd,
+    RecordingPhase, RecordingState, TableState, TIME_LIMIT,
 };
 use rowkery_core::Value;
 use serde_json::{json, Map, Value as Json};
@@ -29,6 +31,12 @@ use crate::{access, mask, masked_marks, Outcome, MYSQL_NOT_SHARED};
 /// give a call. The read goes on, and the next call has it.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
+/// The longest a recording is held, from its start: its 10 minutes, and time
+/// to read the rows.
+const KEEP: Duration = Duration::from_secs(40 * 60);
+/// The most of an answer that goes to its list of tables.
+const TABLES_BYTES: usize = PAYLOAD_BYTES / 4;
+
 pub const NONE: &str = "No recording on this database. start_recording starts one.";
 
 /// The server's recording, if any.
@@ -41,12 +49,6 @@ pub struct Held {
     shared: Arc<Shared>,
 }
 
-impl Held {
-    pub fn connection(&self) -> &str {
-        &self.key.0
-    }
-}
-
 /// How a database is shared at one moment, and its schema then.
 pub struct Shared {
     record: ConnectionRecord,
@@ -57,9 +59,8 @@ pub struct Shared {
 
 impl Shared {
     async fn now(store: &mut Store, target: &Target) -> Result<Self, String> {
-        let restricts = crate::rule(target).restricts();
-        let guarded = restricts || !target.record.masked_columns(&target.database).is_empty();
-        let catalog = store.catalog(target, guarded).await?.catalog.clone();
+        // Read again: one from before a rename would judge by old names.
+        let catalog = store.catalog(target, true).await?.catalog.clone();
         Ok(Self {
             record: target.record.clone(),
             database: target.database.clone(),
@@ -76,52 +77,123 @@ impl Shared {
         self.rule().restricts() || !self.marks.is_empty()
     }
 
-    /// Whether the table is shared; `None` when it isn't in the schema.
-    fn allows(&self, t: &RecordedTable) -> Option<bool> {
-        let node = self.catalog.table(&t.schema, &t.name)?;
-        Some(self.rule().allows_node(&self.catalog, &t.schema, node))
+    /// Whether a table is shared; `None` when it isn't in the schema.
+    fn allows(&self, schema: &str, name: &str) -> Option<bool> {
+        let node = self.catalog.table(schema, name)?;
+        Some(self.rule().allows_node(&self.catalog, schema, node))
     }
 
-    /// The places of its sensitive columns; `None` when one isn't there.
-    fn masked(&self, t: &RecordedTable) -> Option<Vec<usize>> {
-        let own = [(t.schema.as_str(), t.name.as_str())];
-        let above = match self.catalog.table(&t.schema, &t.name) {
-            Some(node) => access::above(&self.catalog, &t.schema, node),
-            None => own.into(),
-        };
-        self.marks
-            .iter()
-            .filter(|m| above.contains(&(m.schema.as_str(), m.table.as_str())))
-            .map(|m| {
-                let named = |c: &str| c.eq_ignore_ascii_case(&m.column);
-                t.columns.iter().position(|c| named(&c.name))
-            })
-            .collect()
-    }
-}
-
-/// Whether a table's writes may be shown, by both.
-fn shown(start: &Shared, now: &Shared, t: &RecordedTable) -> bool {
-    if !start.guarded() && !now.guarded() {
-        return true;
-    }
-    match (start.allows(t), now.allows(t)) {
-        (Some(then), Some(now)) => then && now,
-        // New under this name: made since, or another table renamed to it.
-        (None, Some(now)) => now && t.state == TableState::Created,
-        (Some(then), None) => {
-            then && t.state == TableState::Dropped && now.rule().allows(&t.schema, &t.name)
+    /// Whether two names are one: SQLite's ignore case, Postgres's don't.
+    fn same(&self, a: &str, b: &str) -> bool {
+        match self.record {
+            ConnectionRecord::Sqlite(_) => a.eq_ignore_ascii_case(b),
+            _ => a == b,
         }
-        (None, None) => false,
+    }
+
+    /// The names of a table's sensitive columns.
+    fn marked(&self, schema: &str, name: &str) -> Vec<&str> {
+        let above = match self.catalog.table(schema, name) {
+            Some(node) => access::above(&self.catalog, schema, node),
+            None => vec![(schema, name)],
+        };
+        let marks = self.marks.iter().filter(|m| {
+            let named = |(s, t): &(&str, &str)| self.same(s, &m.schema) && self.same(t, &m.table);
+            above.iter().any(named)
+        });
+        marks.map(|m| m.column.as_str()).collect()
+    }
+
+    /// Whether a table with something to keep back is gone from `now`. On
+    /// SQLite nothing tells a new table from that one renamed.
+    fn lost_one(&self, now: &Shared) -> bool {
+        matches!(self.record, ConnectionRecord::Sqlite(_))
+            && crate::all_tables(&self.catalog).any(|(schema, t)| {
+                now.catalog.table(schema, &t.name).is_none()
+                    && (self.allows(schema, &t.name) != Some(true)
+                        || !self.marked(schema, &t.name).is_empty())
+            })
     }
 }
 
-pub async fn start(slot: &Slot, store: &mut Store, target: &Target) -> Outcome {
-    let mut slot = slot.lock().await;
+/// What of a table may be shown, by both.
+fn shows(start: &Shared, now: &Shared, t: &RecordedTable) -> Shows {
+    if !start.guarded() && !now.guarded() {
+        return Shows::Masked(Vec::new());
+    }
+    let then = match &t.origin {
+        Some(o) => start.allows(&o.schema, &o.name) == Some(true),
+        None => t.state == TableState::Created && !start.lost_one(now),
+    };
+    let still = now
+        .allows(&t.schema, &t.name)
+        .unwrap_or_else(|| t.state == TableState::Dropped && now.rule().allows(&t.schema, &t.name));
+    if !then || !still {
+        return Shows::No;
+    }
+    let mut marked = now.marked(&t.schema, &t.name);
+    let mut were = vec![None; t.columns.len()];
+    if let Some(origin) = &t.origin {
+        marked.extend(start.marked(&origin.schema, &origin.name));
+        match &origin.columns {
+            Some(columns) => were.clone_from(columns),
+            None if !marked.is_empty() => return Shows::ColumnsChanged,
+            None => {}
+        }
+    }
+    let mut masked = Vec::new();
+    for mark in marked {
+        let named = |(c, was): (&RecordedColumn, &Option<String>)| {
+            now.same(&c.name, mark) || was.as_deref().is_some_and(|was| now.same(was, mark))
+        };
+        let columns = t.columns.iter().zip(&were).map(named);
+        let at: Vec<usize> = columns.enumerate().filter(|c| c.1).map(|c| c.0).collect();
+        if at.is_empty() {
+            return Shows::ColumnsChanged;
+        }
+        masked.extend(at);
+    }
+    Shows::Masked(masked)
+}
+
+/// Whether the config still shares the database with agents.
+fn shared(config: &AppConfig, (connection, database): &(String, String)) -> bool {
+    let mut records = config.connections.iter();
+    records.any(|c| c.allow_mcp() && c.id() == connection && access::tables(c, database).is_some())
+}
+
+/// Drops a recording whose database is no longer shared.
+pub fn forget_unshared(slot: &Slot, config: &AppConfig) {
+    // One that is starting now was shared a moment ago, and `watch` looks.
+    if let Ok(mut slot) = slot.try_lock() {
+        slot.take_if(|held| !shared(config, &held.key));
+    }
+}
+
+/// Ends a recording and drops its rows soon after sharing is turned off, or
+/// at the latest after [`KEEP`]. No call may come to do it.
+async fn watch(slot: Weak<Slot>, recording: Weak<Recording>, key: (String, String)) {
+    let until = tokio::time::Instant::now() + KEEP;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Some(slot) = slot.upgrade() else { return };
+        if recording.strong_count() == 0 {
+            return;
+        }
+        let kept = AppConfig::load().map_or(true, |config| shared(&config, &key));
+        if !kept || tokio::time::Instant::now() >= until {
+            let own = |held: &mut Held| recording.ptr_eq(&Arc::downgrade(&held.recording));
+            slot.lock().await.take_if(own);
+            return;
+        }
+    }
+}
+
+pub async fn start(shared_slot: &Arc<Slot>, store: &mut Store, target: &Target) -> Outcome {
+    let mut slot = shared_slot.lock().await;
     let running = slot.as_ref().filter(|held| {
-        let state = held.recording.state(None);
-        state
-            .is_some_and(|s| matches!(s.phase, RecordingPhase::Recording | RecordingPhase::Reading))
+        let phase = held.recording.phase();
+        phase.is_some_and(|p| matches!(p, RecordingPhase::Recording | RecordingPhase::Reading))
     });
     if let Some(held) = running {
         let (connection, database) = &held.key;
@@ -137,9 +209,15 @@ pub async fn start(slot: &Slot, store: &mut Store, target: &Target) -> Outcome {
     started
         .await
         .unwrap_or_else(|_| Err("The recording didn't start.".into()))?;
+    let recording = Arc::new(recording);
+    tokio::spawn(watch(
+        Arc::downgrade(shared_slot),
+        Arc::downgrade(&recording),
+        target.key(),
+    ));
     *slot = Some(Held {
         key: target.key(),
-        recording: Arc::new(recording),
+        recording,
         shared: Arc::new(shared),
     });
     Ok(json!({
@@ -192,8 +270,8 @@ pub async fn end(slot: &Slot, target: &Target) -> Result<Ended, String> {
     recording.stop();
     let until = tokio::time::Instant::now() + STOP_WAIT;
     loop {
-        let state = recording.state(Some(0)).ok_or(NONE)?;
-        if state.phase == RecordingPhase::Done || tokio::time::Instant::now() >= until {
+        let done = recording.phase() == Some(RecordingPhase::Done);
+        if done || tokio::time::Instant::now() >= until {
             let state = recording.state(None).ok_or(NONE)?;
             return Ok(Ended { state, shared });
         }
@@ -217,14 +295,8 @@ pub async fn answer(
     }
     let now = Shared::now(store, target).await?;
     let report = state.report.unwrap_or_default();
-    let mut masked = Vec::new();
-    for t in &report.tables {
-        masked.push(match (shared.masked(t), now.masked(t)) {
-            _ if !shown(&shared, &now, t) => Shows::No,
-            (Some(then), Some(now)) => Shows::Masked([then, now].concat()),
-            _ => Shows::ColumnGone,
-        });
-    }
+    let tables = report.tables.iter();
+    let masked: Vec<Shows> = tables.map(|t| shows(&shared, &now, t)).collect();
     let key = if masked
         .iter()
         .any(|m| matches!(m, Shows::Masked(at) if !at.is_empty()))
@@ -266,7 +338,7 @@ pub async fn answer(
             let shaped = shaper.change(t, change, at);
             size += shaped.to_string().len() + 1;
             // The first always goes, or the next call would be no further.
-            if size > PAYLOAD_BYTES && sent > 0 {
+            if size > PAYLOAD_BYTES - TABLES_BYTES && sent > 0 {
                 more = true;
                 continue;
             }
@@ -279,31 +351,49 @@ pub async fn answer(
         }
     }
 
+    let hidden = masked.iter().filter(|m| matches!(m, Shows::No)).count();
+    let mut notes = Vec::new();
     let mut tables = Vec::new();
+    let (mut size, mut unlisted) = (0, 0);
     for (i, t) in report.tables.iter().enumerate() {
-        let name = format!("{}.{}", t.schema, t.name);
-        if !wanted(t) {
+        // The first answer has them all.
+        if skip > 0 || !wanted(t) {
             continue;
         }
+        let mut out = json!({ "table": format!("{}.{}", t.schema, t.name) });
         match &masked[i] {
             Shows::No => continue,
-            Shows::ColumnGone => tables.push(json!({
-                "table": name,
-                "notes": ["left out: a sensitive column of it was renamed or removed"],
-            })),
+            Shows::ColumnsChanged => {
+                out["notes"] =
+                    json!(["left out: its columns changed, and one of them is sensitive"])
+            }
             Shows::Masked(_) => {
-                let mut out = json!({ "table": name });
                 let kinds = ["added", "changed", "removed", "added_then_removed"];
                 for (kind, n) in kinds.iter().zip(counts[i]).filter(|(_, n)| *n > 0) {
                     out[*kind] = json!(n);
                 }
-                let notes = notes(t);
-                if !notes.is_empty() {
-                    out["notes"] = json!(notes);
+                let left_out = left_out(t);
+                if !left_out.is_empty() {
+                    out["notes"] = json!(left_out);
                 }
-                tables.push(out);
             }
         }
+        size += out.to_string().len() + 1;
+        if size > TABLES_BYTES {
+            unlisted += 1;
+        } else {
+            tables.push(out);
+        }
+    }
+    if unlisted > 0 {
+        notes.push(format!("{unlisted} more tables were written to or changed"));
+    }
+    // The same for one that isn't shared as for one that isn't there.
+    if skip == 0 && tables.is_empty() && table.is_some() {
+        notes.push("no writes to a table of that name that is shared with you".into());
+    }
+    if shaper.cut {
+        notes.push(format!("text over {CELL_CHARS} chars was cut"));
     }
     let mut out = json!({
         "state": "done",
@@ -315,21 +405,22 @@ pub async fn answer(
             }
             _ => "stopped".to_string(),
         },
-        "tables": tables,
         "moments": moments,
     });
+    if skip == 0 {
+        out["tables"] = json!(tables);
+    }
     if more {
         out["next_skip"] = json!(skip + sent);
     }
     // Not when asked for one table: it may be the one kept back.
-    let hidden = masked.iter().filter(|m| matches!(m, Shows::No)).count();
-    if hidden > 0 && table.is_none() {
+    if hidden > 0 && table.is_none() && skip == 0 {
         out["not_shared"] = json!(format!(
             "{hidden} more table(s) not shared with you were written to or changed."
         ));
     }
-    if shaper.cut {
-        out["notes"] = json!([format!("text over {CELL_CHARS} chars was cut")]);
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
     }
     Ok((out, sent))
 }
@@ -338,8 +429,8 @@ pub async fn answer(
 enum Shows {
     /// It isn't shared.
     No,
-    /// A sensitive column can't be told from the others any more.
-    ColumnGone,
+    /// Its sensitive columns can't be told from the others any more.
+    ColumnsChanged,
     /// Its rows, with these columns as stand-ins.
     Masked(Vec<usize>),
 }
@@ -362,9 +453,9 @@ impl Shaper {
 
     fn change(&mut self, t: &RecordedTable, change: &RecordedChange, masked: &[usize]) -> Json {
         let mut row = |columns: &mut dyn Iterator<Item = (usize, &Option<String>)>| {
-            let named = columns.map(|(i, v)| {
-                let name = t.columns.get(i).map(|c| c.name.clone());
-                (name.unwrap_or_default(), self.value(v, masked.contains(&i)))
+            let named = columns.filter_map(|(i, v)| {
+                let name = t.columns.get(i)?.name.clone();
+                Some((name, self.value(v, masked.contains(&i))))
             });
             Json::Object(named.collect::<Map<_, _>>())
         };
@@ -391,7 +482,7 @@ impl Shaper {
 }
 
 /// What the rows listed for a table leave out.
-fn notes(t: &RecordedTable) -> Vec<String> {
+fn left_out(t: &RecordedTable) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     match &t.state {
         TableState::Compared => {}

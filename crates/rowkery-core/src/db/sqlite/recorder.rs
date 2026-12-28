@@ -28,7 +28,7 @@ use super::{expand_home, file_id, map_query_error, FileId, SQLITE_LOCKED};
 use crate::db::introspect::quote_ident;
 use crate::db::{DriverError, EngineKind};
 use crate::recording::{
-    clip, report, ChangeKind, OldValue, RecordedChange, RecordedColumn, RecordedTable,
+    clip, report, ChangeKind, OldValue, Origin, RecordedChange, RecordedColumn, RecordedTable,
     RecordingReport, TableState, Timed, TABLE_ROWS,
 };
 
@@ -97,9 +97,31 @@ struct Table {
     root: i64,
 }
 
+impl Table {
+    /// Whether it's `was`, with columns added at most.
+    fn extends(&self, was: &Table) -> bool {
+        let named = |c: &(&RecordedColumn, &RecordedColumn)| c.0.name == c.1.name;
+        self.columns.len() >= was.columns.len()
+            && self.columns.iter().zip(&was.columns).all(|c| named(&c))
+    }
+}
+
+/// `table`'s names when it was `was`. New columns go last, so any other
+/// difference may be a rename, of any of them.
+fn origin(name: &str, was: &Table, table: &Table) -> Origin {
+    let columns = table.columns.iter().enumerate();
+    let named = |(i, c): (usize, &RecordedColumn)| (i < was.columns.len()).then(|| c.name.clone());
+    Origin {
+        schema: "main".into(),
+        name: name.into(),
+        columns: table.extends(was).then(|| columns.map(named).collect()),
+    }
+}
+
 #[derive(Default)]
 struct Found {
     table: Option<Table>,
+    origin: Option<Origin>,
     state: Option<TableState>,
     rows: Vec<FoundRow>,
     /// Rows added and gone again. Kept: no later read can find them.
@@ -282,23 +304,31 @@ impl SqliteRecorder {
         }
         let at_ms = self.moved_at.duration_since(self.started).as_millis() as u64;
         let now = self.tables.1.clone();
-        // A renamed table is still where it was, with the same columns.
-        let renamed: HashMap<&String, (&String, &Table)> = now
+        // A renamed table is still where it was. So can a new one be, in the
+        // place of one that was dropped: compared only if the columns fit.
+        let moved: HashMap<&String, (&String, &Table)> = now
             .iter()
             .filter(|(name, _)| !self.base.contains_key(*name))
             .filter_map(|(name, table)| {
                 let mut gone = self.base.iter().filter(|(old, _)| !now.contains_key(*old));
-                let was = gone.find(|(_, t)| t.root == table.root && t.columns == table.columns)?;
+                let was = gone.find(|(_, t)| t.root == table.root)?;
                 Some((name, was))
             })
+            .collect();
+        let renamed: HashMap<&String, (&String, &Table)> = moved
+            .iter()
+            .filter(|(name, (_, was))| now[**name].extends(was))
+            .map(|(name, was)| (*name, *was))
             .collect();
         for (name, was) in &self.base {
             if !now.contains_key(name) && !renamed.values().any(|(old, _)| *old == name) {
                 let before = self.found.remove(name).unwrap_or_default();
+                let table = before.table.unwrap_or_else(|| was.clone());
                 self.found.insert(
                     name.clone(),
                     Found {
-                        table: Some(was.clone()),
+                        origin: Some(origin(name, was, &table)),
+                        table: Some(table),
                         state: Some(TableState::Dropped),
                         went: before.went,
                         more_went: before.more_went,
@@ -316,8 +346,10 @@ impl SqliteRecorder {
                 .get(name)
                 .copied()
                 .or_else(|| self.base.get_key_value(name));
+            let from = moved.get(name).copied().or(was);
             let mut found = Found {
                 table: Some(table.clone()),
+                origin: from.map(|(old, was)| origin(old, was, table)),
                 state: Some(match was {
                     None => TableState::Created,
                     Some(_) => TableState::Compared,
@@ -404,6 +436,7 @@ impl SqliteRecorder {
                 more_removed: false,
                 unseen: 0,
                 row_security: false,
+                origin: found.origin.clone(),
             });
         }
         report(tables, changes)
@@ -899,9 +932,15 @@ impl Found {
     /// Takes over from the last look: a row that is as it was then keeps its
     /// time, and one that was added and is gone came and went.
     fn follow(&mut self, before: Option<Found>, at_ms: u64) {
-        let before = before.unwrap_or_default();
-        self.went = before.went;
+        let mut before = before.unwrap_or_default();
         self.more_went = before.more_went;
+        let columns = |found: &Found| found.table.as_ref().map(|t| t.columns.clone());
+        if columns(&before) != columns(self) {
+            // Rows with other columns than the table's.
+            self.more_went += before.went.len() as u64;
+            before = Found::default();
+        }
+        self.went = before.went;
         if self.state == Some(TableState::AtStop) {
             // What was seen until it got too big.
             self.rows = before.rows;

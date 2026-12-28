@@ -166,6 +166,8 @@ async fn an_agent_sees_the_rows_of_shared_tables_with_sensitive_columns_masked()
     let log = file.stop(json!({ "table": "log" })).await.expect("again");
     assert_eq!((changes(&log).len(), &log["not_shared"]), (0, &Json::Null));
     assert_eq!(log["tables"], json!([]));
+    let typo = file.stop(json!({ "table": "lgo" })).await.expect("again");
+    assert_eq!(log, typo);
 
     // Not once it isn't shared, even when it's shared again.
     let mut off = file.record.clone();
@@ -196,11 +198,13 @@ async fn what_was_kept_back_at_the_start_or_is_at_the_end_stays_back() {
     for kept_back in ["x.y", "hidden", "lines"] {
         assert!(!text.contains(kept_back), "{text}");
     }
+    assert!(changes(&out).is_empty(), "{out}");
+    let out = file.record("INSERT INTO made VALUES (8)").await;
     assert_eq!(
         changes(&out),
-        [&json!({ "table": "main.made", "change": "added", "row": { "id": "7" } })]
+        [&json!({ "table": "main.made", "change": "added", "row": { "id": "8" } })]
     );
-    assert!(text.contains("left out: a sensitive column"), "{text}");
+    assert!(text.contains("left out: its columns changed"), "{text}");
 
     // Ticked, or its mark taken off, while it recorded.
     file.write("ALTER TABLE lines RENAME TO log; ALTER TABLE users RENAME COLUMN mail TO email");
@@ -216,7 +220,18 @@ async fn what_was_kept_back_at_the_start_or_is_at_the_end_stays_back() {
     assert_eq!(changes(&out).len(), 1, "{out}");
     assert!(!out.to_string().contains("x.y"), "{out}");
 
+    // The mark is the table's, whatever its case.
+    save(&file.record);
+    file.write("ALTER TABLE users RENAME TO people; ALTER TABLE people RENAME TO Users");
+    let out = file
+        .record("UPDATE Users SET email = 'case@x.y' WHERE id = 1")
+        .await;
+    assert_eq!(changes(&out).len(), 1, "{out}");
+    assert!(!out.to_string().contains("x.y"), "{out}");
+    file.write("ALTER TABLE Users RENAME TO people; ALTER TABLE people RENAME TO users");
+
     // Unticked, or marked.
+    save(&open);
     file.start().await.expect("start");
     file.write(
         "INSERT INTO log VALUES (3, 'hidden'); INSERT INTO users VALUES (3, 'Cy', 'cy@x.y')",
@@ -252,4 +267,74 @@ async fn a_long_answer_goes_on_in_the_next_call() {
     assert_eq!(ids.len(), 700);
     ids.dedup();
     assert_eq!(ids.len(), 700);
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_migration_while_recording_gives_nothing_away() {
+    let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for migration in [
+        // The old name goes to a new column.
+        "ALTER TABLE users RENAME COLUMN email TO email_old; ALTER TABLE users ADD COLUMN email TEXT;
+         UPDATE users SET name = 'x'",
+        "ALTER TABLE users DROP COLUMN name; ALTER TABLE users RENAME COLUMN email TO mail;
+         ALTER TABLE users ADD COLUMN phone TEXT; UPDATE users SET phone = 'x'",
+        // Renamed and altered at once.
+        "ALTER TABLE users RENAME TO people; ALTER TABLE people ADD COLUMN x INT; UPDATE people SET x = 1",
+        "ALTER TABLE users RENAME TO people; ALTER TABLE people DROP COLUMN name; VACUUM",
+        "ALTER TABLE log RENAME TO lines; ALTER TABLE lines ADD COLUMN x INT; UPDATE lines SET x = 1",
+        "ALTER TABLE log RENAME TO lines; ALTER TABLE lines RENAME COLUMN line TO l; VACUUM",
+    ] {
+        let file = shared();
+        file.write("INSERT INTO log VALUES (1, 'hidden@x.y')");
+        let out = file.record(migration).await;
+        assert!(!out.to_string().contains("x.y"), "{migration}: {out}");
+    }
+    // A row that came and went before the columns moved.
+    let file = shared();
+    file.start().await.expect("start");
+    let wait = || tokio::time::sleep(std::time::Duration::from_millis(900));
+    file.write("INSERT INTO users VALUES (9, 'Zed', 'zed@x.y')");
+    wait().await;
+    file.write("DELETE FROM users WHERE id = 9");
+    wait().await;
+    file.write("ALTER TABLE users DROP COLUMN name");
+    let out = file.stop(json!({})).await.expect("stop");
+    assert!(!out.to_string().contains("x.y"), "{out}");
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn sharing_turned_off_ends_it_with_no_call_in_between() {
+    let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = shared();
+    let mut off = file.record.clone();
+    off.allow_mcp = false;
+    let mut no_database = file.record.clone();
+    no_database.mcp_access = Some(Default::default());
+    for record in [off, no_database] {
+        file.start().await.expect("start");
+        save(&record);
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        save(&file.record);
+        assert_eq!(
+            file.stop(json!({})).await,
+            Err(crate::recording::NONE.into())
+        );
+    }
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn an_answer_with_many_tables_stays_short() {
+    let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = shared();
+    let each = |f: &dyn Fn(usize) -> String| (0..1_500).map(f).collect::<String>();
+    let made = each(&|i| format!("CREATE TABLE t{i} (id INTEGER PRIMARY KEY);"));
+    file.write(&format!("BEGIN; {made} COMMIT;"));
+    let dropped = each(&|i| format!("DROP TABLE t{i};"));
+    let out = file.record(&format!("BEGIN; {dropped} COMMIT;")).await;
+    assert!(out.to_string().len() < crate::guard::PAYLOAD_BYTES);
+    let note = out["notes"][0].as_str().expect("note");
+    assert!(note.contains("more tables"), "{note}");
 }

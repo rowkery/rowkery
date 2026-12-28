@@ -263,7 +263,7 @@
       "read_only": true
     },
     {
-      "description": "Record every row any program adds, changes or removes in a database, until stop_recording or 10 minutes. Use it to check what an app or a test really writes. It only reads, and it records everyone's writes, not just your app's. While it runs, Postgres can't clean up old row versions, so stop it as soon as you're done, and don't use it on a busy production database. One at a time; the last one's rows are gone when a new one starts.",
+      "description": "Record every row any program adds, changes or removes in a database, until stop_recording or 10 minutes. Use it to check what an app or a test really writes. It only reads, and it records everyone's writes, not just your app's. While it runs, Postgres can't clean up old row versions, and a SQLite file in WAL mode can't shrink its log, so stop it as soon as you're done, and don't use it on a busy production database. One at a time; the last one's rows are gone when a new one starts.",
       "inputs": [
         {
           "description": "Connection id or name from list_connections",
@@ -286,7 +286,7 @@
       "read_only": true
     },
     {
-      "description": "Stop the recording and list what was written, grouped by time (at_s, seconds since the start): added and removed rows with their values (NULLs left out), changed rows with key, was and now. Values come as text. On tables not shared with you, writes are only mentioned; masked columns stay masked. If state is reading, call it again. An answer stops at 64 KB: next_skip says where to go on.",
+      "description": "Stop the recording and list what was written, grouped by time (at_s, seconds since the start): added and removed rows with their values (NULLs left out), changed rows with key, was and now. Values come as text. On tables not shared with you, writes are only mentioned; masked columns stay masked (for short text and whole numbers, with the stand-in query gives). On Postgres it takes about 10 seconds, for the server's last counters. If state is reading, call it again. An answer stops at 64 KB: next_skip says where to go on, and tables is only in the first.",
       "inputs": [
         {
           "description": "Connection id or name from list_connections",
