@@ -682,9 +682,9 @@ export function Workspace({
   };
 
   /** The recording's controls, for what runs before the hook below. */
-  const recordingRef = useRef<Pick<RecordingModel, "running" | "state" | "start" | "stop">>({
+  const recordingRef = useRef<Pick<RecordingModel, "running" | "report" | "start" | "stop">>({
     running: false,
-    state: null,
+    report: null,
     start: () => {},
     stop: () => {},
   });
@@ -776,7 +776,7 @@ export function Workspace({
     void closeQueryTab(windowId, id).catch(() => {});
     closedTabIds.current.add(id);
     const run = closedRun(runsRef.current[id]);
-    const worthKeeping = tab.kind === "table" || !!tab.sql.trim() || !!run?.result || (tab.kind === "recording" && !!recordingRef.current.state);
+    const worthKeeping = tab.kind === "table" || !!tab.sql.trim() || !!run?.result || (tab.kind === "recording" && !!recordingRef.current.report);
     const entry: ClosedTab = { tab, run, index };
     if (worthKeeping) {
       closedTabs.current = [...closedTabs.current, entry].slice(-MAX_CLOSED_TABS);
@@ -1875,6 +1875,8 @@ export function Workspace({
     [dbMarks, markTable?.schema, markTable?.name],
   );
   const hiddenSet = presenting ? markedSet : null;
+  /** Sensitive names in any table: the Recording tab lists rows of many. */
+  const hiddenAnywhere = useMemo(() => (presenting && dbMarks?.length ? markedNames(dbMarks, null) : null), [presenting, dbMarks]);
   const markColumn = useStableCallback((column: string, marked: boolean) => {
     if (!activeConnection || !marksDb || !markTable) return;
     const name = `${markTable.schema}.${markTable.name}.${column}`;
@@ -4981,7 +4983,7 @@ export function Workspace({
           ) : isHealthTab ? (
             <HealthBody model={health} />
           ) : isRecordingTab ? (
-            <RecordingBody model={recording} marks={presenting ? (dbMarks ?? null) : null} engine={activeConnection?.kind} />
+            <RecordingBody model={recording} hidden={hiddenAnywhere} engine={activeConnection?.kind} />
           ) : isImportTab ? (
             <RenderErrorBoundary
               resetKeys={[importResult]}
@@ -5351,7 +5353,7 @@ export function Workspace({
           ) : inspectorKind === "session" ? (
             <SessionDetail model={sessions} tabs={tabLabels} windowId={windowId} onGoToTab={setActiveTabId} />
           ) : inspectorKind === "recording" && recordedRow ? (
-            <RecordingDetail shown={recordedRow} marks={presenting ? (dbMarks ?? null) : null} onClose={() => recording.pick(null)} />
+            <RecordingDetail shown={recordedRow} hidden={hiddenAnywhere} onClose={() => recording.pick(null)} />
           ) : inspectorKind === "health" ? (
             <HealthDetail
               model={health}

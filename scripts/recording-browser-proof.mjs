@@ -52,6 +52,7 @@ function stubTauri() {
     payments: ["id", "order_id", "status", "amount", "method"],
     customers: ["id", "email", "orders_count", "spent"],
     jobs: ["id", "kind", "tries"],
+    customers_p1: ["id", "email"],
     events: ["id", ...Array.from({ length: 40 }, (_, i) => `a_rather_long_property_name_${i}`)],
   };
   const names = Object.keys(T);
@@ -93,11 +94,12 @@ function stubTauri() {
   ];
   const long = `{"utm":"${"spring ".repeat(60)}"}\n  second line`;
   const wide = [add("events", { id: "9000001", ...Object.fromEntries(T.events.slice(1).map((c, i) => [c, i === 0 ? long : `value ${i}`])) })];
+  const partition = [add("customers_p1", { id: "5", email: "noor@example.com" })];
   const bulk = Array.from({ length: 1200 }, (_, i) => add("jobs", { id: String(90000 + i), kind: "resize_image", tries: "0" }));
   const rec = { id: 0, phase: "none", revision: 0, moments: [], tables, ended: null, started: 0, elapsed: 0 };
   window.__REC__ = {
     refuse: null,
-    scenes: { placed, cancelled, wide, bulk },
+    scenes: { placed, cancelled, partition, wide, bulk },
     push(name) {
       rec.moments = [...rec.moments, { at_ms: Date.now() - rec.started, changes: this.scenes[name] }];
       rec.revision++;
@@ -146,6 +148,7 @@ function stubTauri() {
         case "list_connections":
           return { connections: structuredClone(connections), active_connection_id: null };
         case "open_window":
+          rec.phase = "none";
           return { database: args.connectionId === "pg" ? "shop_dev" : null, catalog, elapsed_ms: 2, cached: false, open_seq: 1 };
         case "start_recording":
           if (window.__REC__.refuse) throw window.__REC__.refuse;
@@ -166,7 +169,7 @@ function stubTauri() {
             elapsed_ms: rec.phase === "recording" ? Date.now() - rec.started : rec.elapsed,
             limit_ms: 600_000,
             revision: rec.revision,
-            report: args.seen === rec.revision ? null : structuredClone({ tables: rec.tables, moments: rec.moments }),
+            report: args.seen === rec.revision ? null : structuredClone({ tables: rec.tables, moments: rec.moments, full: rec.moments.length > 3 }),
           };
         default:
           return null;
@@ -241,6 +244,8 @@ await $('[data-recording-table="orders"][data-recording-row="changed"]').click()
 check((await $("[data-recording-field]").first().getAttribute("data-recording-field")) === "status", "a row opens in the inspector, what changed first");
 check((await $("[data-recording-field]").count()) === 7, "…with every column");
 await shot("3-row");
+// WebKit leaves the focus on the sheet when a row is clicked.
+await $("[data-recording-body]").evaluate((el) => el.focus());
 await page.keyboard.press("ArrowDown");
 await $('[data-recording-table="customers"][data-recording-picked]').waitFor();
 check(true, "↓ walks to the next row");
@@ -257,19 +262,27 @@ const polls = await calls("recording");
 await page.waitForTimeout(1200);
 check((await calls("recording")) === polls, "once done it asks nothing more");
 
-await page.evaluate(() => (window.__REC__.refuse = "This connection already uses 9 of its 10 sessions"));
+await page.evaluate(() => (window.__REC__.refuse = "All 10 connections Rowkery keeps to this server are busy. Finish or close a tab, then record again."));
 await $("[data-recording-start]").click();
 await $("[data-recording-error]").waitFor();
 check((await rows()) === 12, "a start that fails keeps the last rows and says why");
 await shot("4-refused");
 await page.evaluate(() => (window.__REC__.refuse = null));
 
+await $("[data-recording-start]").click();
+await state("recording");
+await push("cancelled");
+await push("partition");
+await $('[data-recording-table="customers_p1"]').waitFor();
 await command("start presenting");
 await page.waitForTimeout(200);
 const body = await text("[data-recording-body]");
-check(!body.includes("mira@") && body.includes("••••••"), "Presenting shows sensitive columns as dots, old value and new");
+check(!/mira@|noor@/.test(body) && body.includes("••••••"), "Presenting shows sensitive columns as dots, old value and new, a partition's too");
 await shot("5-presenting");
 await command("stop presenting");
+await command("reconnect");
+await $("[data-lost]").waitFor();
+check((await rows()) === 5, "a reconnect ends it, says so and keeps the rows");
 
 await $("[data-recording-start]").click();
 await state("recording");
@@ -291,12 +304,28 @@ await page.evaluate(() => window.__REC__.notes());
 await $("[data-recording-notes]").waitFor();
 check((await text("[data-recording-notes]")).includes("events was emptied or rebuilt"), "it says what it couldn't list");
 await shot("7-many");
-await page.evaluate((s) => (document.querySelector(`${s} [data-recording-body]`).scrollTop = 200), ws);
+await page.evaluate((s) => (document.querySelector(`${s} [data-recording-body]`).scrollTop = 600), ws);
 await page.waitForTimeout(100);
+/** The first row in sight and where it sits. */
+const top = () =>
+  page.evaluate((s) => {
+    const edge = document.querySelector(`${s} [data-recording-body]`).getBoundingClientRect().top;
+    const row = [...document.querySelectorAll(`${s} [data-recording-row]`)].find((r) => r.getBoundingClientRect().top >= edge);
+    return `${row.textContent} ${Math.round(row.getBoundingClientRect().top - edge)}`;
+  }, ws);
+const reading = await top();
 await push("placed");
 await page.waitForTimeout(600);
+check((await top()) === reading, "scrolled up, the rows you read stay where they are as others come");
 check((await bottom()) > 1000, "scrolled up, new rows don't pull you down");
-await $("[data-recording-earlier]").click();
+await page.evaluate((s) => (document.querySelector(`${s} [data-recording-body]`).scrollTop = 0), ws);
+await page.waitForTimeout(100);
+const oldest = await $("[data-recording-row]").first().elementHandle();
+const at = async () => Math.round((await oldest.boundingBox()).y);
+const was = await at();
+await $("[data-recording-earlier]").evaluate((b) => b.click());
+await page.waitForTimeout(100);
+check((await at()) === was, "earlier rows go above, and the one you were at stays put");
 check((await rows()) === 1209, "the button brings the earlier rows");
 
 await $('[data-title="Recording"] [data-testid="query-tab-close"]').click();
@@ -306,6 +335,11 @@ await page.keyboard.press("Control+Shift+t");
 await $("[data-recording-row]").first().waitFor();
 check((await $('[data-title="Recording"]').count()) === 1, "reopened, the tab has its rows");
 
+await $("[data-recording-start]").click();
+await state("recording");
+await page.evaluate(() => window.__REC__.end({ kind: "lost", message: "timed out" }));
+await $("[data-lost]").waitFor();
+check((await text("[data-recording-empty]")).startsWith("The connection went"), "lost before any row, it doesn't say nothing was written");
 await $("[data-recording-start]").click();
 await state("recording");
 await push("placed");

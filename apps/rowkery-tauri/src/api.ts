@@ -1278,6 +1278,8 @@ export interface RecordedChange {
 export interface RecordingReport {
   tables: RecordedTable[];
   moments: { at_ms: number; changes: RecordedChange[] }[];
+  /** The list reached its limits: what was written later is only counted. */
+  full: boolean;
 }
 
 export interface RecordingState {

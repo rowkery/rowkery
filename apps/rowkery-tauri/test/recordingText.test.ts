@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RecordedChange, RecordedTable, RecordingReport } from "../src/api";
 import { HIDDEN_TEXT } from "../src/presenting";
-import { clock, lastChanges, lineValues, listed, rowText, stateText, tableNotes, totalText } from "../src/recordingText";
+import { changesFrom, clock, countChanges, lineValues, listed, rowText, stateText, tableNotes, totalText } from "../src/recordingText";
 
 const table = (over: Partial<RecordedTable> = {}): RecordedTable => ({
   schema: "public",
@@ -24,6 +24,7 @@ const change = (over: Partial<RecordedChange> = {}): RecordedChange => ({
 });
 const report = (moments: RecordedChange[][], tables = [table()]): RecordingReport => ({
   tables,
+  full: false,
   moments: moments.map((changes, i) => ({ at_ms: i * 1000, changes })),
 });
 
@@ -50,8 +51,7 @@ describe("a recorded row", () => {
 
   it("hides sensitive columns while presenting, old values and keys too", () => {
     const c = change({ kind: "changed", was: [{ column: 2, value: "old@b.c" }] });
-    const marks = ["public.orders.email", "public.orders.id", "public.users.status"];
-    const row = rowText(table(), c, marks);
+    const row = rowText(table(), c, new Set(["email", "id"]));
     expect(row.values[0]).toEqual({ column: "email", value: HIDDEN_TEXT, was: HIDDEN_TEXT });
     expect(row.key[0].value).toBe(HIDDEN_TEXT);
     expect(JSON.stringify(row)).not.toContain("@b.c");
@@ -71,10 +71,18 @@ describe("the list", () => {
     expect(m.changes[0].id).not.toBe(m.changes[1].id);
   });
 
-  it("draws the newest rows and counts the ones before", () => {
+  it("keeps what didn't change as it was, and only that", () => {
+    const row = (id: string, status: string) => change({ row: [id, status, null, null] });
+    const before = listed(report([[row("1", "a"), row("2", "a")]]));
+    const after = listed(report([[row("1", "a"), row("2", "b")]], [table({ more: 5 })]), before);
+    expect(after[0].changes[0]).toBe(before[0].changes[0]);
+    expect(after[0].changes[1].change.row[1]).toBe("b");
+  });
+
+  it("draws from any row on", () => {
     const many = (n: number) => Array.from({ length: n }, (_, i) => change({ row: [`${n}-${i}`, null, null, null] }));
-    const { moments, before } = lastChanges(listed(report([many(3), many(5), many(2)])), 4);
-    expect(before).toBe(6);
+    const all = listed(report([many(3), many(5), many(2)]));
+    const moments = changesFrom(all, countChanges(all) - 4);
     expect(moments.map((m) => m.changes.length)).toEqual([2, 2]);
     expect(moments[0].changes[0].change.row[0]).toBe("5-3");
   });

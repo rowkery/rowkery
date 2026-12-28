@@ -1,7 +1,7 @@
 /* ---------- The Recording tab (2026-12-28) ----------
    Sessions' line under the tab row, then the rows written, a time over each
-   moment. A mark says what happened to the row: green added, orange changed,
-   red removed. Orange also on Record and the dot while it records. */
+   moment. A mark says what happened to the row: green added, blue changed,
+   red removed. */
 
 .rec-state {
   display: inline-flex;
@@ -27,7 +27,7 @@
 }
 
 .rec-state[data-recording-state="recording"] i {
-  background: var(--acc);
+  background: var(--ok);
 }
 
 .rec-state[data-lost] {
@@ -54,22 +54,11 @@
 }
 
 .rec-error {
-  min-width: 0;
-  max-width: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin: 0;
+  padding: 14px 16px 0;
+  font: 12.5px/18px var(--sans);
   color: var(--del);
-}
-
-.insp-btn.rec-go {
-  background: var(--acc);
-  color: var(--onfill);
-  font-weight: 600;
-}
-
-.insp-btn.rec-go:hover:not(:disabled) {
-  background: var(--acc2);
+  overflow-wrap: anywhere;
 }
 
 .rec-scroll {
@@ -128,7 +117,7 @@
 
 .rec-line.changed > i,
 .rec-kind.changed {
-  color: var(--acc);
+  color: var(--blue);
 }
 
 .rec-line.removed > i,

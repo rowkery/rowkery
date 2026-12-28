@@ -1,20 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   recording as readRecording,
   startRecording,
   stopRecording,
-  type RecordedChange,
-  type RecordedTable,
   type RecordingReport,
   type RecordingState,
 } from "./api";
 import { InspectorHead } from "./Inspector";
 import { Elapsed } from "./TabStatus";
 import {
+  changesFrom,
   clock,
+  countChanges,
   KIND_MARK,
   KIND_NAME,
-  lastChanges,
   lineValues,
   listed,
   rowText,
@@ -25,7 +24,6 @@ import {
   valueText,
   type Listed,
   type ListedMoment,
-  type RowText,
   type Value,
 } from "./recordingText";
 import "./RecordingView.css";
@@ -41,7 +39,7 @@ import "./RecordingView.css";
 
 const SHOWN_MS = 300;
 const HIDDEN_MS = 1500;
-/** Rows drawn at first, the newest; the button above them adds as many again as it says. */
+/** Rows drawn while the list follows the newest; the button above them adds earlier ones. */
 const FIRST_ROWS = 300;
 const MORE_ROWS = 1000;
 
@@ -68,6 +66,7 @@ export function useRecording(windowId: string, shown: boolean, source: string): 
   const [state, setState] = useState<RecordingState | null>(null);
   const [report, setReport] = useState<RecordingReport | null>(null);
   const [startedAt, setStartedAt] = useState(0);
+  const startedAtRef = useRef(0);
   const [pending, setPending] = useState<RecordingModel["pending"]>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, pick] = useState<string | null>(null);
@@ -81,12 +80,23 @@ export function useRecording(windowId: string, shown: boolean, source: string): 
     const next = await readRecording(windowId, had?.revision ?? null);
     if (sourceRef.current !== asked || seen.current !== had) return;
     // The same but for its time: nothing to draw again (the clock ticks by itself).
+    // Gone from the core, it ended with the window's connection (Reconnect).
     setState((prev) =>
-      prev && next && prev.id === next.id && prev.phase === next.phase && prev.revision === next.revision ? prev : next,
+      !next && prev
+        ? {
+            ...prev,
+            phase: "done",
+            ended: prev.ended ?? { kind: "lost", message: "The window reconnected" },
+            elapsed_ms: prev.ended ? prev.elapsed_ms : Date.now() - startedAtRef.current,
+          }
+        : prev && next && prev.id === next.id && prev.phase === next.phase && prev.revision === next.revision ? prev : next,
     );
-    if (!next) return;
+    if (!next) return setPending(null);
     if (next.report) {
-      if (had?.id !== next.id) setStartedAt(Date.now() - next.elapsed_ms);
+      if (had?.id !== next.id) {
+        startedAtRef.current = Date.now() - next.elapsed_ms;
+        setStartedAt(startedAtRef.current);
+      }
       seen.current = { id: next.id, revision: next.revision };
       setReport(next.report);
     }
@@ -121,7 +131,7 @@ export function useRecording(windowId: string, shown: boolean, source: string): 
   }, [live, shown, read]);
 
   const start = () => {
-    if (pending || state?.phase === "recording") return;
+    if (pending || state?.phase === "recording" || state?.phase === "reading") return;
     const asked = sourceRef.current;
     setPending("start");
     setError(null);
@@ -142,7 +152,8 @@ export function useRecording(windowId: string, shown: boolean, source: string): 
     stopRecording(windowId).catch(() => setPending(null));
   };
 
-  const moments = useMemo(() => (report ? listed(report) : []), [report]);
+  const listedRef = useRef<ListedMoment[]>([]);
+  const moments = useMemo(() => (listedRef.current = report ? listed(report, listedRef.current) : []), [report]);
   return {
     state,
     report,
@@ -171,7 +182,7 @@ export function RecordingBar({
   /** Connected to a database it can record. */
   ready: boolean;
 }) {
-  const { state, report, startedAt, running, pending, error, start, stop } = model;
+  const { state, report, startedAt, running, pending, start, stop } = model;
   const total = report ? totalText(report) : "";
   const lost = state?.ended?.kind === "lost" ? state.ended.message : undefined;
   return (
@@ -198,17 +209,12 @@ export function RecordingBar({
         </span>
       )}
       <span className="sessions-gap" />
-      {error && (
-        <span className="rec-error" data-recording-error title={error}>
-          {error}
-        </span>
-      )}
       {running ? (
         <button type="button" className="insp-btn ink" data-recording-stop disabled={!!pending} onClick={stop}>
           {pending === "stop" ? "Stopping…" : "Stop"}
         </button>
       ) : (
-        <button type="button" className="insp-btn rec-go" data-recording-start disabled={!!pending || !ready} onClick={start}>
+        <button type="button" className="insp-btn ink" data-recording-start disabled={!!pending || !ready || state?.phase === "reading"} onClick={start}>
           {pending === "start" ? "Starting…" : "Record"}
         </button>
       )}
@@ -224,21 +230,20 @@ function Changed({ v }: { v: Value }) {
   );
 }
 
-function Line({
-  table,
+/** One row's line. Drawn again only when its row, its pick or what's hidden changes. */
+const Line = memo(function Line({
   item,
-  marks,
+  hidden,
   on,
-  onPick,
+  pick,
 }: {
-  table: RecordedTable;
   item: Listed;
-  marks: readonly string[] | null;
+  hidden: ReadonlySet<string> | null;
   on: boolean;
-  onPick: () => void;
+  pick: (id: string | null) => void;
 }) {
-  const { change } = item;
-  const row = rowText(table, change, marks);
+  const { table, change } = item;
+  const row = rowText(table, change, hidden);
   const { values, more } = lineValues(change, row);
   return (
     <button
@@ -248,7 +253,7 @@ function Line({
       data-recording-table={tableName(table)}
       data-recording-picked={on ? "" : undefined}
       aria-pressed={on}
-      onClick={onPick}
+      onClick={() => pick(on ? null : item.id)}
     >
       <i aria-label={KIND_NAME[change.kind]} title={KIND_NAME[change.kind]}>
         {KIND_MARK[change.kind]}
@@ -268,37 +273,65 @@ function Line({
       </span>
     </button>
   );
+});
+
+function emptyText(model: RecordingModel, engine: string | undefined): string {
+  const { state } = model;
+  if (engine && engine !== "postgres") return "Recording works on Postgres only, so far.";
+  if (!state) return "Press Record, then use your app. Each row it adds, changes or removes is listed here.";
+  if (state.phase === "recording") return "Now use your app.";
+  if (state.phase !== "done") return "";
+  return state.ended?.kind === "lost" ? "The connection went before any row was seen." : "Nothing was written.";
 }
 
 /** The tab's sheet: the moments, oldest first, then what couldn't be listed. */
 export function RecordingBody({
   model,
-  marks,
+  hidden,
   engine,
 }: {
   model: RecordingModel;
-  marks: readonly string[] | null;
+  /** Sensitive columns by name, while Presenting. */
+  hidden: ReadonlySet<string> | null;
   /** The window's kind of connection, none while there's none. */
   engine: "postgres" | "sqlite" | "mysql" | undefined;
 }) {
-  const { state, report, moments: all, startedAt, running, picked, pick } = model;
-  const [rows, setRows] = useState(FIRST_ROWS);
+  const { state, report, moments: all, startedAt, running, error, picked, pick } = model;
   const scroll = useRef<HTMLDivElement>(null);
   /** Follow the newest rows, until the user scrolls up. */
   const follow = useRef(true);
-  const { moments, before } = useMemo(() => lastChanges(all, rows), [all, rows]);
+  const [first, setFirst] = useState(0);
+  const total = countChanges(all);
+  // Scrolled up, the first row drawn stays put, so what you read does too.
+  const newest = Math.max(0, total - FIRST_ROWS);
+  const from = follow.current ? newest : Math.min(first, newest);
+  if (from !== first) setFirst(from);
+  const moments = useMemo(() => changesFrom(all, from), [all, from]);
   const lost = state?.ended?.kind === "lost";
   const notes = report?.tables.flatMap((t) => tableNotes(t, lost)) ?? [];
+  if (report?.full) notes.unshift("The list is full. Rows written later are only counted.");
 
   const id = state?.id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     follow.current = true;
-    setRows(FIRST_ROWS);
   }, [id]);
   useEffect(() => {
     const el = scroll.current;
     if (el && running && follow.current) el.scrollTop = el.scrollHeight;
   }, [report, running]);
+
+  /** The sheet's height before earlier rows went on top: your place moves down by what they add. */
+  const grewFrom = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (el && grewFrom.current !== null) el.scrollTop += el.scrollHeight - grewFrom.current;
+    grewFrom.current = null;
+  }, [from]);
+  const earlier = () => {
+    grewFrom.current = scroll.current?.scrollHeight ?? null;
+    follow.current = false;
+    setFirst(Math.max(0, from - MORE_ROWS));
+  };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape" && picked) {
@@ -308,9 +341,12 @@ export function RecordingBody({
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
+    const down = e.key === "ArrowDown";
     const lines = [...(scroll.current?.querySelectorAll<HTMLButtonElement>(".rec-line") ?? [])];
-    const at = lines.indexOf(document.activeElement as HTMLButtonElement);
-    const next = lines[at < 0 ? (e.key === "ArrowDown" ? 0 : lines.length - 1) : at + (e.key === "ArrowDown" ? 1 : -1)];
+    // From the open row: WebKit doesn't focus a clicked button.
+    const open = lines.findIndex((l) => l.hasAttribute("data-recording-picked"));
+    const at = open >= 0 ? open : lines.indexOf(document.activeElement as HTMLButtonElement);
+    const next = lines[at < 0 ? (down ? 0 : lines.length - 1) : at + (down ? 1 : -1)];
     if (!next) return;
     next.focus();
     // With a row open beside the list, the arrows walk what it shows.
@@ -329,39 +365,28 @@ export function RecordingBody({
       }}
       onKeyDown={onKeyDown}
     >
-      {!moments.length && !notes.length && (
+      {error && (
+        <p className="rec-error" data-recording-error>
+          {error}
+        </p>
+      )}
+      {!moments.length && !notes.length && !error && (
         <div className="sessions-empty" data-recording-empty>
-          {engine && engine !== "postgres"
-            ? "Recording works on Postgres only, so far."
-            : !state
-            ? "Press Record, then use your app. Each row it adds, changes or removes is listed here."
-            : running
-              ? "Now use your app."
-              : state.phase === "done"
-                ? "Nothing was written."
-                : ""}
+          {emptyText(model, engine)}
         </div>
       )}
-      {before > 0 && (
-        <button
-          type="button"
-          className="insp-btn ghost rec-earlier"
-          data-recording-earlier
-          onClick={() => setRows((n) => n + MORE_ROWS)}
-        >
-          Show {Math.min(before, MORE_ROWS).toLocaleString("en-US")} earlier rows
+      {from > 0 && (
+        <button type="button" className="insp-btn ghost rec-earlier" data-recording-earlier onClick={earlier}>
+          Show {Math.min(from, MORE_ROWS).toLocaleString("en-US")} earlier rows
         </button>
       )}
       {moments.map((m) => (
-        <Moment
-          key={m.at_ms}
-          moment={m}
-          tables={report?.tables ?? []}
-          at={startedAt + m.at_ms}
-          marks={marks}
-          picked={picked}
-          pick={pick}
-        />
+        <section key={m.at_ms} data-recording-moment>
+          <h3 className="rec-time">{new Date(startedAt + m.at_ms).toLocaleTimeString()}</h3>
+          {m.changes.map((item) => (
+            <Line key={item.id} item={item} hidden={hidden} on={picked === item.id} pick={pick} />
+          ))}
+        </section>
       ))}
       {notes.length > 0 && (
         <ul className="rec-notes" data-recording-notes>
@@ -374,59 +399,25 @@ export function RecordingBody({
   );
 }
 
-function Moment({
-  moment,
-  tables,
-  at,
-  marks,
-  picked,
-  pick,
-}: {
-  moment: ListedMoment;
-  tables: RecordedTable[];
-  at: number;
-  marks: readonly string[] | null;
-  picked: string | null;
-  pick: (id: string | null) => void;
-}) {
-  return (
-    <section data-recording-moment>
-      <h3 className="rec-time">{new Date(at).toLocaleTimeString()}</h3>
-      {moment.changes.map((item) => (
-        <Line
-          key={item.id}
-          table={tables[item.change.table]}
-          item={item}
-          marks={marks}
-          on={picked === item.id}
-          onPick={() => pick(picked === item.id ? null : item.id)}
-        />
-      ))}
-    </section>
-  );
-}
-
 /** The picked change, while the report still has it. */
-export function pickedChange(model: RecordingModel): { table: RecordedTable; change: RecordedChange } | null {
-  const { report, moments, picked } = model;
-  if (!report || !picked) return null;
-  for (const m of moments)
-    for (const c of m.changes) if (c.id === picked) return { table: report.tables[c.change.table], change: c.change };
-  return null;
+export function pickedChange({ moments, picked }: RecordingModel): Listed | undefined {
+  if (!picked) return undefined;
+  for (const m of moments) for (const c of m.changes) if (c.id === picked) return c;
+  return undefined;
 }
 
 /** The inspector's view of one row: every column, the changed ones first. */
 export function RecordingDetail({
   shown,
-  marks,
+  hidden,
   onClose,
 }: {
-  shown: { table: RecordedTable; change: RecordedChange };
-  marks: readonly string[] | null;
+  shown: Listed;
+  hidden: ReadonlySet<string> | null;
   onClose: () => void;
 }) {
   const { table, change } = shown;
-  const row: RowText = rowText(table, change, marks);
+  const row = rowText(table, change, hidden);
   const text = (v: string | null) => (v === null ? "NULL" : v === "" ? "''" : v);
   return (
     <>

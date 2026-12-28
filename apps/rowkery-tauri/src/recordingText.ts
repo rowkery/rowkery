@@ -1,5 +1,5 @@
 import type { RecordedChange, RecordedTable, RecordingReport, RecordingState } from "./api";
-import { HIDDEN_TEXT, markedNames } from "./presenting";
+import { HIDDEN_TEXT } from "./presenting";
 import { oneLine } from "./sessionRows";
 
 /**
@@ -98,13 +98,16 @@ export interface Value {
 export interface RowText {
   /** Its key's values, or none for a table without one. */
   key: Value[];
-  /** Every column, the changed ones first; sensitive ones as dots when `marks` are given. */
+  /** Every column, the changed ones first. */
   values: Value[];
 }
 
-/** A change's columns by name; `marks` (while Presenting) turns sensitive ones into dots. */
-export function rowText(t: RecordedTable, c: RecordedChange, marks: readonly string[] | null): RowText {
-  const hidden = marks?.length ? markedNames(marks, t) : null;
+/**
+ * A change's columns by name, those in `hidden` as dots (while Presenting).
+ * Hidden by name in every table, as in a query tab: a partition is listed as
+ * a table of its own, and its marks are on the parent.
+ */
+export function rowText(t: RecordedTable, c: RecordedChange, hidden: ReadonlySet<string> | null): RowText {
   const shown = (column: string, v: string | null) => (hidden?.has(column) ? HIDDEN_TEXT : v);
   const was = new Map(c.was.map((w) => [w.column, w.value]));
   const values = t.columns.map(({ name }, i): Value => {
@@ -135,6 +138,7 @@ export const valueText = (v: string | null) => (v === null ? "NULL" : v === "" ?
 /** One listed change, with a name that stays its own as the report grows. */
 export interface Listed {
   id: string;
+  table: RecordedTable;
   change: RecordedChange;
 }
 
@@ -143,31 +147,47 @@ export interface ListedMoment {
   changes: Listed[];
 }
 
+const sameRow = (a: RecordedChange, b: RecordedChange) =>
+  a.kind === b.kind &&
+  a.row.length === b.row.length &&
+  a.row.every((v, i) => v === b.row[i]) &&
+  a.was.length === b.was.length &&
+  a.was.every((w, i) => w.column === b.was[i].column && w.value === b.was[i].value);
+
 /**
  * The report's moments with an id per change: its table and key, so a pick
  * stays on its row while others arrive. A row without a key goes by all its
- * values. The same row twice (removed, then added again) counts up.
+ * values. The same row twice (removed, then added again) counts up. What is
+ * as it was in `before` stays the same object, so its line isn't drawn again.
  */
-export function listed(report: RecordingReport): ListedMoment[] {
+export function listed(report: RecordingReport, before: ListedMoment[] = []): ListedMoment[] {
+  const had = new Map(before.flatMap((m) => m.changes.map((c) => [c.id, c])));
+  const tables = new Map([...had.values()].map((c) => [JSON.stringify(columnsOf(c.table)), c.table]));
+  const kept = report.tables.map((t) => tables.get(JSON.stringify(columnsOf(t))) ?? t);
   const seen = new Map<string, number>();
   return report.moments.map((m) => ({
     at_ms: m.at_ms,
     changes: m.changes.map((change) => {
-      const t = report.tables[change.table];
-      const by = t.key.length ? t.key.map((i) => change.row[i]) : change.row;
-      const name = JSON.stringify([t.schema, t.name, by]);
+      const table = kept[change.table];
+      const by = table.key.length ? table.key.map((i) => change.row[i]) : change.row;
+      const name = JSON.stringify([table.schema, table.name, by]);
       const n = seen.get(name) ?? 0;
       seen.set(name, n + 1);
-      return { id: `${name}${n}`, change };
+      const id = `${name}${n}`;
+      const old = had.get(id);
+      return old && old.table === table && sameRow(old.change, change) ? old : { id, table, change };
     }),
   }));
 }
 
-/** The last `n` changes, and how many come before them. */
-export function lastChanges(moments: ListedMoment[], n: number): { moments: ListedMoment[]; before: number } {
-  const total = moments.reduce((sum, m) => sum + m.changes.length, 0);
-  let skip = Math.max(0, total - n);
-  const before = skip;
+/** What a line needs of its table; its counts change without the line's. */
+const columnsOf = (t: RecordedTable) => [t.schema, t.name, t.key, t.columns];
+
+export const countChanges = (moments: ListedMoment[]) => moments.reduce((sum, m) => sum + m.changes.length, 0);
+
+/** The changes from the `first`th on. */
+export function changesFrom(moments: ListedMoment[], first: number): ListedMoment[] {
+  let skip = first;
   const out: ListedMoment[] = [];
   for (const m of moments) {
     if (skip >= m.changes.length) skip -= m.changes.length;
@@ -176,5 +196,5 @@ export function lastChanges(moments: ListedMoment[], n: number): { moments: List
       skip = 0;
     }
   }
-  return { moments: out, before };
+  return out;
 }
