@@ -22,6 +22,7 @@ import {
   explainStatement,
   cancelPrefetch,
   countIncoming,
+  findId,
   followKeys,
   prefetchTable,
   runQuery,
@@ -80,6 +81,7 @@ import { loadHistory, recordHistory, type HistoryEntry } from "./queryHistory";
 import { keywordHabits, recordKeywords } from "./keywordHabits";
 import { escLeftSelection, markReveal, ResultsGrid } from "./ResultsGrid";
 import type { KeyColumns, QuickLookView } from "./gridTypes";
+import { idAnswer, isShortNumber, nearTables, type IdAnswer } from "./findId";
 import { QuickLook, followLabel, sqlLiteral, type FollowKey, type IncomingRef, type KeyTarget, type QuickLookLinks } from "./QuickLook";
 import { resultsToText } from "./resultsExport";
 import { sqlStatementRanges, type CharRange, type SqlDialect } from "./sqlStatements";
@@ -3251,22 +3253,31 @@ export function Workspace({
   followToRef.current = (target, value, own) => {
     const db = resultTableItem?.database;
     const t = db ? findTable(schemaTree, tableKey(db, target.schema, target.table)) : undefined;
-    if (!t || sqlLiteral(value) === null) return;
+    if (t) openRowsWhere(t, target.column, value, own);
+  };
+  /** `t`'s rows whose `column` holds `value`, as a follow opens them (a pasted ID's row too). */
+  const openRowsWhere = (t: SidebarTable, column: string, value: Value, own: boolean) => {
+    if (sqlLiteral(value) === null) return;
     const v = value as Record<string, unknown>;
     const chip: PredicateChip = {
       kind: "pred",
-      column: target.column,
-      type: t.table.columns?.find((c) => c.name === target.column)?.type_name ?? "",
+      column,
+      type: t.table.columns?.find((c) => c.name === column)?.type_name ?? "",
       op: "=",
       value: "Text" in v ? String(v.Text) : "BigInt" in v ? String(v.BigInt) : safeFormatCell(value),
     };
     if (readsAsNull(chip.value)) chip.text = true;
+    const filter = chipsToWhere([chip], chipEngine);
+    const there = tabsRef.current.find((x) => x.kind === "table" && x.tableKey === t.key);
     lookOnLand.current = { tableKey: t.key, stale: result ?? null };
     openTable(t, {
       keep: own,
       history: own ? false : undefined,
-      state: { filter: chipsToWhere([chip], chipEngine), chips: [chip], sort: [] },
+      view: "data",
+      state: { filter, chips: [chip], sort: [] },
     });
+    // Its tab showed this filter already, so opening it ran nothing: read the row again.
+    if (there && (there.filter ?? "") === filter && !there.sort?.length && there.pageSize === undefined) void runTable(there);
     if (own) showToast(`Opened ${t.name} in a new tab`);
   };
 
@@ -4461,12 +4472,28 @@ export function Workspace({
       case "command":
         setUses(recordCommandUse(t.id));
         return runCommand(t.id);
+      case "row":
+        return openRowsWhere(t.table, t.column, t.value, false);
       case "connection-url":
         return actions.pasteConnection(t.url, true);
       case "sqlite-path":
         return actions.openSqlitePath(t.path);
     }
   };
+
+  /** ⌘K's Paste any ID (findId.ts). */
+  const findPastedId = useStableCallback(async (id: string): Promise<IdAnswer> => {
+    const openKey = activeTab?.tableKey ?? resultTableKey;
+    const open = openKey ? findTable(schemaTree, openKey) : undefined;
+    const short = isShortNumber(id);
+    if (short && !open) return { items: [], note: "Open a table to look up a short number: it checks that table and the ones linked to it" };
+    try {
+      const found = await findId(windowId, id, short && open ? nearTables(schemaTree, open) : null);
+      return idAnswer(id, found, schemaTree, open, presenting ? (dbMarks ?? null) : null);
+    } catch (e) {
+      return { items: [], note: `Couldn't look for this ID: ${String(e)}` };
+    }
+  });
 
   const closePalette = () => {
     onPaletteClose();
@@ -5386,6 +5413,7 @@ export function Workspace({
             emptyGroups={PALETTE_EMPTY_GROUPS}
             connectionName={connected ? (activeConnection?.name ?? null) : null}
             onPick={onPalettePick}
+            findId={connected ? findPastedId : undefined}
           />
         </RenderErrorBoundary>
       )}

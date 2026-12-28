@@ -1497,6 +1497,18 @@ async fn follow_keys(
     on_blocking_pool(app, move |bridge| bridge.follow_keys(&window_id, lookups)).await?
 }
 
+/// ⌘K's Paste any ID: the rows a pasted ID belongs to, on the same session.
+/// `near` asks only those tables (schema, table).
+#[tauri::command]
+async fn find_id(
+    app: AppHandle,
+    window_id: String,
+    text: String,
+    near: Option<Vec<(String, String)>>,
+) -> Result<rowkery_bridge::FoundId, String> {
+    on_blocking_pool(app, move |bridge| bridge.find_id(&window_id, text, near)).await?
+}
+
 /// Quick Look's Incoming: rows referencing this one, counted per referencing
 /// table (bounded, `INCOMING_CAP + 1` means more), on the same session.
 #[tauri::command]
@@ -2409,6 +2421,7 @@ pub fn run(mut timings: Timings) {
             copy_all_results,
             browse_table,
             follow_keys,
+            find_id,
             count_incoming,
             review_changes,
             apply_changes,

@@ -4,7 +4,7 @@ export const metadata = { title: "Search with ⌘K" };
 
 # Search with ⌘K
 
-<p className="lead">⌘K finds a table, a query you ran, a saved connection or any command, and opens or runs it from the keyboard. It is also where a pasted connection string or SQLite path goes.</p>
+<p className="lead">⌘K finds a table, a query you ran, a saved connection or any command, and opens or runs it from the keyboard. It is also where a pasted ID goes, to open the row it belongs to, and a pasted connection string or SQLite path.</p>
 
 ## Open it
 
@@ -111,9 +111,32 @@ The highlighted row shows the keys that apply to it, and so does the footer. A c
 
 On a table tab, <kbd>⌥↵</kbd> opens the filter editor and inserts the name there, because a table tab has no SQL editor. When you close ⌘K, the focus goes back to the editor unless the command moved it somewhere else.
 
+## Paste an ID to find its row
+
+Someone sends you an ID and you don't know its table. Press <kbd>⌘K</kbd> and paste it: the first line is the row it belongs to, with its table and a name from the row. <kbd>↵</kbd> opens that row in the Preview tab with [Quick Look](/quick-look/) open. You can press <kbd>↵</kbd> straight after pasting; it opens as soon as the row is found.
+
+<Shot src="/img/search-id.webp" width={640} height={122} alt="A uuid pasted into ⌘K: the only row is customers with that ID, then the customer’s name, with ↵." />
+
+| You paste | Where Rowkery looks |
+| --- | --- |
+| A uuid | Every uuid and text column with a unique index |
+| Another ID with a digit or capitals inside it, such as `ord_8fK2x9`, or an email address | Every text column with a unique index |
+| A number of up to 14 digits | The open table and the tables linked to it by a foreign key, because a small number is a row in half the tables |
+| A longer number | Every number and text column with a unique index |
+
+A `#`, quotes or a trailing comma copied along with the ID are ignored. You can type an ID too: it's looked up when you stop typing, unless a table, a command or a connection has that text in its name.
+
+When more than one row has the ID, the open table's row comes first, then a row whose primary key it is. Up to five are listed. If another column matched, its name is on the right.
+
+**What it doesn't find.** Only whole IDs, only in columns with a unique index of their own (a primary key counts, one half of a two-column key doesn't), and not UUIDs stored as `binary(16)` in MySQL. Upper and lower case count, unless the column ignores them. If nothing matches, ⌘K says how many tables it checked and how many it couldn't read.
+
+**What it costs the database.** Each column is one index lookup, so the number of rows hardly matters; 50 columns go in one statement. The lookups run read-only, on a session apart from your tabs, and stop after a few seconds. Searching for a table or a command sends nothing. The first ID you paste also reads which columns have a unique index, and refreshing the schema (<kbd>⌘R</kbd>) reads that again.
+
+While [Presenting](/sensitive-columns-and-presenting/), sensitive columns stay out of the line.
+
 ## Paste a connection string or a file path
 
-Paste (or type) into the search field and ⌘K recognises two kinds of text. The row it makes sits above every group, so <kbd>↵</kbd> takes it straight away.
+Paste (or type) either of these into the search field too. The row it makes sits above every group, so <kbd>↵</kbd> takes it straight away.
 
 | You paste | First row | <kbd>↵</kbd> |
 | --- | --- | --- |

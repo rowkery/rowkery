@@ -198,6 +198,11 @@
   font-size: 12.5px;
 }
 
+/* Only once a lookup takes long enough to notice. */
+.cp-looking {
+  animation: cp-fade 120ms var(--ease-out) 150ms backwards;
+}
+
 .cp-footer {
   flex-shrink: 0;
   display: flex;

@@ -1,7 +1,7 @@
 import { parseConnectionUrl } from "./connectionUrl";
 import { mysqlNeedsQuoting } from "./sqlKeywords";
 import type { SidebarSchema, SidebarTable } from "./schemaTree";
-import { formatRowCount } from "./types";
+import { formatRowCount, type Value } from "./types";
 
 export type PaletteGroup = "tables" | "queries" | "connections" | "commands";
 
@@ -42,7 +42,9 @@ export type PaletteTarget =
   /** A pasted connection string: the New Connection sheet, filled from it. */
   | { kind: "connection-url"; url: string }
   /** A pasted SQLite file path: opened as a connection named after it. */
-  | { kind: "sqlite-path"; path: string };
+  | { kind: "sqlite-path"; path: string }
+  /** The row a pasted ID belongs to (findId.ts): the one whose `column` is `value`. */
+  | { kind: "row"; table: SidebarTable; column: string; value: Value };
 
 export interface PaletteItem {
   id: string;
