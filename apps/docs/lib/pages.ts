@@ -38,6 +38,7 @@ export const GROUPS: DocGroup[] = [
       { href: "/query-plans/", title: "Query plans", file: "query-plans/page.mdx" },
       { href: "/sessions/", title: "Sessions", file: "sessions/page.mdx" },
       { href: "/health/", title: "Health", file: "health/page.mdx" },
+      { href: "/recording-writes/", title: "Recording writes", file: "recording-writes/page.mdx" },
     ],
   },
   {

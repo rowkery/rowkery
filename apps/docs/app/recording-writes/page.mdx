@@ -1,0 +1,64 @@
+export const metadata = { title: "Recording writes" };
+
+<p className="crumb">Working with data</p>
+
+# Recording writes
+
+<p className="lead">Press Record, use your app, press Stop, and read every row it wrote: what was added, what was removed, and what changed, with the old value next to the new one. It answers "what did that button actually do?" without reading the code or the logs.</p>
+
+It's made for your development or staging database. It works on Postgres connections; SQLite, MySQL and MariaDB aren't covered yet.
+
+## Record
+
+Choose **View › Record Writes**, or **Record writes** in <kbd>⌘K</kbd>. A tab called **Recording** opens and starts at once. Now use your app. Most rows show up in the tab a second or two after they're written. In a big table they can take about 10 seconds, or wait until you stop.
+
+Press **Stop** when you're done (or choose **Stop recording** in <kbd>⌘K</kbd>). Rowkery then reads the tables once more, as they were when you pressed Stop, so nothing written later gets in. Reading the last numbers can take up to 10 seconds more; you can read the list meanwhile.
+
+A recording stops by itself after 10 minutes. It also stops when you close its tab, and ends when you close the window or switch to another connection or database. **Record** starts a new list and replaces the last one.
+
+## Read the list
+
+Rows are grouped by when they were written, so one click in your app is usually one group, under its time. Each line has a mark, the table, the row's key and its values:
+
+| Mark | Means | Shows |
+| --- | --- | --- |
+| + | Added | The columns that aren't NULL |
+| ~ | Changed | Each changed column, the old value struck through, then the new one |
+| − | Removed | What the row held |
+| ± | Added, then removed before you stopped | What the row held |
+
+A changed row that says **saved again, same values** was updated without anything changing.
+
+<Shot src="/img/recording-writes.webp" width={1180} height={590} alt="The Recording tab, 0:02 into its 10:00, with 12 rows in 6 tables from everyone writing to shop_dev. Placing an order added a row to orders, two to order_items and one to payments, and changed the stock of two products and a customer's totals. A second later, cancelling another changed its status from paid to cancelled. That row is open in the inspector, status and note first." />
+
+Click a row to see every column in the inspector, with the changed ones first. <kbd>↑</kbd> and <kbd>↓</kbd> move through the rows and <kbd>Esc</kbd> closes it.
+
+While you're [Presenting](/sensitive-columns-and-presenting/), columns marked sensitive show as dots. They're hidden by name in every table.
+
+## It records everyone
+
+Postgres doesn't keep which program wrote a row, so the list has every write to the database while you recorded: your app, its background jobs, a teammate on the same staging database, and your own edits in Rowkery.
+
+## What it can't show
+
+When something can't be listed, a line at the end of the list says so.
+
+- **Several changes to one row** show as one, from what it held at Record to what it holds now, under the time of the last one. An order added and then cancelled is one added row that says cancelled.
+- **Writes that were rolled back** don't show.
+- **A row added and removed within a second or so** can be missed. Rowkery then gives the most there can have been, from the server's own counters. Those also count rolled-back writes.
+- **A table without a primary key** has no way to tell which row is which, so a changed row shows as one removed and one added.
+- **A table that was emptied** (`TRUNCATE`) or dropped can't show the rows it held. A table that was rebuilt, by changing a column's type for example, can't be compared.
+- **Big or locked tables** aren't read while you record. If they were written to, their rows show after Stop.
+- **Many rows:** for each table the list holds up to 1,000 added or changed rows and 1,000 removed ones, and 5,000 rows in all (fewer when they hold a lot of text). When it's full, rows written later are only counted, and it says so.
+- **Long values** are cut at 2,000 characters, around the part that changed.
+- **Tables your login can't read** are left out, and row security can hide rows.
+
+If the connection drops, you keep the rows seen until then.
+
+## What it does to your database
+
+It only reads, in read-only transactions, and it adds nothing to your database: no triggers, no extension, no settings to change. Any login that can read the tables will do.
+
+It uses two sessions of its own, out of the 10 Rowkery opens per connection. It never blocks your app's reads and writes. A migration that changes a table may wait while that table is being read: up to 2 seconds while you record, and up to a minute for a big one after you press Stop. When it's the table that is locked, Rowkery moves on and reads it after Stop.
+
+While a recording runs, Postgres can't clean up old versions of rows anywhere in that database, as with any long transaction. That's the reason for the 10-minute limit, and why it's better kept away from a busy production database.

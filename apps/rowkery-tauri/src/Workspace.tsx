@@ -211,6 +211,7 @@ import { StatementList } from "./StatementList";
 import { instanceShortName } from "./CloudSqlFields";
 import { SessionDetail, SessionsBar, SessionsGrid, useSessions } from "./SessionsView";
 import { HealthBar, HealthBody, HealthDetail, useHealth, useSoonToast } from "./HealthView";
+import { pickedChange, RecordingBar, RecordingBody, RecordingDetail, useRecording, type RecordingModel } from "./RecordingView";
 import { Elapsed, RowsSoFar, TabStatus } from "./TabStatus";
 import type { WindowActions, WindowSession } from "./windowSession";
 import {
@@ -517,7 +518,7 @@ export function Workspace({
   useEffect(() => {
     if (!onTabsChange) return;
     // The import tab goes with its panel: it isn't restored.
-    const kept = tabs.filter((t) => t.kind !== "import");
+    const kept = tabs.filter((t) => t.kind !== "import" && t.kind !== "recording");
     const saved: SavedTab[] = kept.map((t) => ({
       kind: t.kind as SavedTab["kind"],
       title: t.title,
@@ -609,8 +610,9 @@ export function Workspace({
   const isSessionsTab = activeTab?.kind === "sessions";
   const isHealthTab = activeTab?.kind === "health";
   const isImportTab = activeTab?.kind === "import";
+  const isRecordingTab = activeTab?.kind === "recording";
   /** A tab with its own bar and grid instead of the editor or a table's line. */
-  const ownTab = isSessionsTab || isHealthTab || isImportTab;
+  const ownTab = isSessionsTab || isHealthTab || isRecordingTab || isImportTab;
   const presenting = usePresenting();
   const runsRef = useRef(runs);
   runsRef.current = runs;
@@ -679,6 +681,14 @@ export function Workspace({
     setActiveTabId(id);
   };
 
+  /** The recording's controls, for what runs before the hook below. */
+  const recordingRef = useRef<Pick<RecordingModel, "running" | "report" | "start" | "stop">>({
+    running: false,
+    report: null,
+    start: () => {},
+    stop: () => {},
+  });
+
   /** ⌘K Show health: the window's Health tab, opened once. */
   const showHealth = () => {
     const open = tabsRef.current.find((t) => t.kind === "health");
@@ -689,6 +699,19 @@ export function Workspace({
   };
   const showHealthRef = useRef(showHealth);
   showHealthRef.current = showHealth;
+
+  /** ⌘K Record writes / Stop recording, in the window's Recording tab. */
+  const toggleRecording = () => {
+    const open = tabsRef.current.find((t) => t.kind === "recording");
+    if (open) setActiveTabId(open.id);
+    else {
+      const id = nextTabId.current++;
+      setTabs((prev) => [...prev, { id, kind: "recording", title: "Recording", sql: "" }]);
+      setActiveTabId(id);
+    }
+    if (recordingRef.current.running) recordingRef.current.stop();
+    else recordingRef.current.start();
+  };
 
   const { rows: tabRows, ref: tabRef } = useTabPresence(
     tabs,
@@ -748,10 +771,12 @@ export function Workspace({
       if (id === activeTabId) setActiveTabId(rest[Math.min(index, rest.length - 1)].id);
       return;
     }
+    // Its rows stay with the window, for Undo and Recently closed.
+    if (tab.kind === "recording") recordingRef.current.stop();
     void closeQueryTab(windowId, id).catch(() => {});
     closedTabIds.current.add(id);
     const run = closedRun(runsRef.current[id]);
-    const worthKeeping = tab.kind === "table" || !!tab.sql.trim() || !!run?.result;
+    const worthKeeping = tab.kind === "table" || !!tab.sql.trim() || !!run?.result || (tab.kind === "recording" && !!recordingRef.current.report);
     const entry: ClosedTab = { tab, run, index };
     if (worthKeeping) {
       closedTabs.current = [...closedTabs.current, entry].slice(-MAX_CLOSED_TABS);
@@ -800,6 +825,7 @@ export function Workspace({
       if (tab.id === keepId) return;
       // The import tab closes as its Cancel does, not into Recently closed.
       if (tab.kind === "import") return closeImportRef.current(true);
+      if (tab.kind === "recording") recordingRef.current.stop();
       void closeQueryTab(windowId, tab.id).catch(() => {});
       closedTabIds.current.add(tab.id);
       entries.push({ tab, run: closedRun(runsRef.current[tab.id]), index });
@@ -826,6 +852,12 @@ export function Workspace({
     const id = nextTabId.current++;
     const tab: QueryTab = { ...entry.tab, id, preview: false };
     const list = tabsRef.current;
+    // One Recording tab a window: ⌘K may have opened another since.
+    const other = tab.kind === "recording" && list.find((t) => t.kind === "recording");
+    if (other) {
+      setActiveTabId(other.id);
+      return other;
+    }
     // The fresh empty tab that closing the last one left goes away again.
     const blank = list.length === 1 && list[0].kind === "query" && !list[0].sql.trim() && !runsRef.current[list[0].id]?.result;
     const base = blank ? [] : list;
@@ -1843,6 +1875,8 @@ export function Workspace({
     [dbMarks, markTable?.schema, markTable?.name],
   );
   const hiddenSet = presenting ? markedSet : null;
+  /** Sensitive names in any table: the Recording tab lists rows of many. */
+  const hiddenAnywhere = useMemo(() => (presenting && dbMarks?.length ? markedNames(dbMarks, null) : null), [presenting, dbMarks]);
   const markColumn = useStableCallback((column: string, marked: boolean) => {
     if (!activeConnection || !marksDb || !markTable) return;
     const name = `${markTable.schema}.${markTable.name}.${column}`;
@@ -3965,6 +3999,13 @@ export function Workspace({
     active && isHealthTab && connected,
     `${activeId ?? ""}\u0000${session.database ?? ""}`,
   );
+  const recording = useRecording(
+    windowId,
+    active && isRecordingTab,
+    `${activeId ?? ""}\u0000${session.database ?? ""}`,
+  );
+  recordingRef.current = recording;
+  const recordedRow = pickedChange(recording);
   // Only Postgres has "Soon" checks; SQLite would walk its pages for nothing.
   useSoonToast(
     windowId,
@@ -3996,6 +4037,7 @@ export function Workspace({
       tableTab: isTableTab,
       // The import tab runs no SQL either: what a query tab offers isn't for it.
       sessionsTab: ownTab,
+      recording: recording.running,
       tabCount: tabs.length,
       hasSchema: !!schema,
       sidebarHidden,
@@ -4051,6 +4093,7 @@ export function Workspace({
       running,
       isTableTab,
       ownTab,
+      recording.running,
       tabs.length,
       schema,
       sidebarHidden,
@@ -4341,6 +4384,8 @@ export function Workspace({
         return showSessions();
       case "show-health":
         return showHealth();
+      case "record-writes":
+        return toggleRecording();
       case "new-connection":
         return actions.newConnection();
       case "report-issue":
@@ -4536,6 +4581,8 @@ export function Workspace({
             ? "session"
             : isHealthTab && health.picked
               ? "health"
+            : isRecordingTab && recordedRow
+              ? "recording"
             : qlView
               ? "quicklook"
               : null;
@@ -4755,7 +4802,7 @@ export function Workspace({
                       run={runs[tab.id]}
                       table={tab.kind === "table"}
                       active={active}
-                      spinning={tab.kind === "import" && !!csvImport?.run}
+                      spinning={(tab.kind === "import" && !!csvImport?.run) || (tab.kind === "recording" && recording.running)}
                     >
                       {tab.title}
                     </TabStatus>
@@ -4854,6 +4901,8 @@ export function Workspace({
             <SessionsBar model={sessions} />
           ) : isHealthTab ? (
             <HealthBar model={health} />
+          ) : isRecordingTab ? (
+            <RecordingBar model={recording} database={marksDb ?? ""} active={active} ready={connected && activeConnection?.kind === "postgres"} />
           ) : isImportTab ? (
             <div className="sessions-bar" data-import-bar>
               <span className="sessions-title">Import</span>
@@ -4933,6 +4982,8 @@ export function Workspace({
             <SessionsGrid model={sessions} tabs={tabLabels} windowId={windowId} />
           ) : isHealthTab ? (
             <HealthBody model={health} />
+          ) : isRecordingTab ? (
+            <RecordingBody model={recording} hidden={hiddenAnywhere} engine={activeConnection?.kind} />
           ) : isImportTab ? (
             <RenderErrorBoundary
               resetKeys={[importResult]}
@@ -5237,6 +5288,8 @@ export function Workspace({
                     ? "Session"
                     : inspectorKind === "health"
                       ? "Health"
+                    : inspectorKind === "recording"
+                      ? "Recorded row"
                     : "Quick Look"
           }
           data-quicklook={inspectorKind === "quicklook" ? "" : undefined}
@@ -5299,6 +5352,8 @@ export function Workspace({
             />
           ) : inspectorKind === "session" ? (
             <SessionDetail model={sessions} tabs={tabLabels} windowId={windowId} onGoToTab={setActiveTabId} />
+          ) : inspectorKind === "recording" && recordedRow ? (
+            <RecordingDetail shown={recordedRow} hidden={hiddenAnywhere} onClose={() => recording.pick(null)} />
           ) : inspectorKind === "health" ? (
             <HealthDetail
               model={health}
