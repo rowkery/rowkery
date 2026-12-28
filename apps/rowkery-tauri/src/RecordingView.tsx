@@ -177,6 +177,7 @@ export function RecordingBar({
   ready,
 }: {
   model: RecordingModel;
+  /** Its name, or a SQLite file's. */
   database: string;
   active: boolean;
   /** Connected to a database it can record. */
@@ -277,7 +278,7 @@ const Line = memo(function Line({
 
 function emptyText(model: RecordingModel, engine: string | undefined): string {
   const { state } = model;
-  if (engine && engine !== "postgres") return "Recording works on Postgres only, so far.";
+  if (engine === "mysql") return "Recording works on Postgres and SQLite, not on MySQL or MariaDB.";
   if (!state) return "Press Record, then use your app. Each row it adds, changes or removes is listed here.";
   if (state.phase === "recording") return "Now use your app.";
   if (state.phase !== "done") return "";

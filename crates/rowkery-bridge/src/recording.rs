@@ -1,8 +1,8 @@
-//! Recording what other programs write to a window's Postgres database: one
-//! task per window owns the two sessions it needs, from Record until its
-//! last read, and the tab asks how it's going.
+//! Recording what other programs write to a window's database: one task per
+//! window owns the two sessions it needs (two connections to a SQLite file),
+//! from Record until its last read, and the tab asks how it's going.
 //!
-//! The sessions are leased and never parked, so the idle sweep and a tab in
+//! Postgres sessions are leased and never parked, so the idle sweep and a tab in
 //! need of a place can't take them; they count toward the connection's cap
 //! like any other. While one holds the snapshot the server can't clean up
 //! old rows in that database, so a recording ends by itself after
@@ -15,6 +15,7 @@ use std::time::Duration;
 use rowkery_core::db::postgres::{
     cancel_with_token, session_ping, CancelVia, PostgresSession, Recorder, COUNTERS_LAG,
 };
+use rowkery_core::db::sqlite::{SqliteInterruptHandle, SqliteRecorder};
 use rowkery_core::db::DriverError;
 use rowkery_core::recording::RecordingReport;
 use serde::{Deserialize, Serialize};
@@ -95,7 +96,19 @@ struct Progress {
     revision: u64,
     report: RecordingReport,
     /// Stop what the two sessions run when the recording is dropped.
-    cancel: Vec<(CancelToken, CancelVia)>,
+    cancel: Vec<Cancel>,
+}
+
+enum Cancel {
+    Postgres(CancelToken, CancelVia),
+    Sqlite(SqliteInterruptHandle),
+}
+
+/// What a recording records.
+pub(crate) enum Source {
+    Postgres(Box<Target>),
+    /// The file's path.
+    Sqlite(String),
 }
 
 /// A window's recording, from the first moment of starting it. Dropping it
@@ -119,7 +132,7 @@ impl Recording {
     pub fn start(
         id: u64,
         runtime: &Handle,
-        target: Target,
+        source: Source,
         limit: Duration,
         before: Option<Recording>,
         respond_to: oneshot::Sender<Result<(), String>>,
@@ -142,18 +155,15 @@ impl Recording {
         let task = runtime.spawn({
             let (progress, stop) = (progress.clone(), stop.clone());
             async move {
-                match open(target).await {
-                    Ok((hold, reader, recorder)) => {
+                match Engine::open(source).await {
+                    Ok(engine) => {
                         update(&progress, |p| {
                             p.begun = true;
                             p.started = Instant::now();
-                            let cancel = |s: &PostgresSession| {
-                                (s.cancel_token.clone(), s.cancel_via.clone())
-                            };
-                            p.cancel = vec![cancel(&hold), cancel(&reader)];
+                            p.cancel = engine.cancel();
                         });
                         let _ = respond_to.send(Ok(()));
-                        run(&progress, &stop, limit, hold, reader, recorder).await;
+                        run(&progress, &stop, limit, engine).await;
                         update(&progress, |p| p.cancel.clear());
                     }
                     Err(e) => {
@@ -216,10 +226,15 @@ impl Drop for Recording {
         let Ok(mut progress) = self.progress.lock() else {
             return;
         };
-        for (token, via) in progress.cancel.drain(..) {
-            self.runtime.spawn(async move {
-                let _ = cancel_with_token(token, via).await;
-            });
+        for cancel in progress.cancel.drain(..) {
+            match cancel {
+                Cancel::Postgres(token, via) => {
+                    self.runtime.spawn(async move {
+                        let _ = cancel_with_token(token, via).await;
+                    });
+                }
+                Cancel::Sqlite(handle) => handle.interrupt(),
+            }
         }
     }
 }
@@ -230,8 +245,8 @@ fn update(progress: &Mutex<Progress>, change: impl FnOnce(&mut Progress)) {
     }
 }
 
-fn found(progress: &Mutex<Progress>, recorder: &Recorder) {
-    let report = recorder.report();
+fn found(progress: &Mutex<Progress>, engine: &Engine) {
+    let report = engine.report();
     update(progress, |p| {
         if p.report != report {
             p.report = report;
@@ -275,6 +290,156 @@ async fn open(target: Target) -> Result<(PostgresSession, PostgresSession, Recor
     Ok((hold, reader, recorder))
 }
 
+/// The recorder and what it reads with.
+enum Engine {
+    Postgres {
+        hold: Box<PostgresSession>,
+        reader: Box<PostgresSession>,
+        recorder: Box<Recorder>,
+        alive_at: Instant,
+    },
+    /// `None` only while a read has it.
+    Sqlite(Option<Box<SqliteRecorder>>),
+}
+
+impl Engine {
+    async fn open(source: Source) -> Result<Self, DriverError> {
+        match source {
+            Source::Postgres(target) => {
+                let (hold, reader, recorder) = open(*target).await?;
+                Ok(Self::Postgres {
+                    hold: Box::new(hold),
+                    reader: Box::new(reader),
+                    recorder: Box::new(recorder),
+                    alive_at: Instant::now() + KEEP_ALIVE,
+                })
+            }
+            Source::Sqlite(path) => {
+                let started = blocking(move || SqliteRecorder::start(&path)).await?;
+                Ok(Self::Sqlite(Some(Box::new(started))))
+            }
+        }
+    }
+
+    fn cancel(&self) -> Vec<Cancel> {
+        match self {
+            Self::Postgres { hold, reader, .. } => [hold, reader]
+                .map(|s| Cancel::Postgres(s.cancel_token.clone(), s.cancel_via.clone()))
+                .into(),
+            Self::Sqlite(recorder) => recorder
+                .iter()
+                .flat_map(|r| r.interrupts().map(Cancel::Sqlite))
+                .collect(),
+        }
+    }
+
+    fn report(&self) -> RecordingReport {
+        match self {
+            Self::Postgres { recorder, .. } => recorder.report(),
+            Self::Sqlite(recorder) => recorder.as_ref().map(|r| r.report()).unwrap_or_default(),
+        }
+    }
+
+    /// The shortest time between two looks. SQLite says when something was
+    /// written, not what: the sooner it looks, the better a row's time.
+    fn rest(&self) -> Duration {
+        match self {
+            Self::Postgres { .. } => LOOK_EVERY,
+            Self::Sqlite(_) => Duration::ZERO,
+        }
+    }
+
+    /// Whether to look.
+    async fn tick(&mut self) -> Result<bool, DriverError> {
+        match self {
+            Self::Postgres {
+                hold,
+                reader,
+                recorder,
+                alive_at,
+            } => {
+                if hold.is_closed() {
+                    return Err(DriverError::Message(
+                        "The server closed the connection".into(),
+                    ));
+                }
+                if Instant::now() >= *alive_at {
+                    if !session_ping(hold, NO_ANSWER).await {
+                        return Err(DriverError::Message(NO_REPLY.into()));
+                    }
+                    *alive_at = Instant::now() + KEEP_ALIVE;
+                }
+                let moved = within(NO_ANSWER, recorder.tick(reader)).await?;
+                // The counters name a big table up to this long after it was written.
+                Ok(moved || recorder.quiet_for() < COUNTERS_LAG + LOOK_EVERY)
+            }
+            Self::Sqlite(recorder) => sqlite(recorder, SqliteRecorder::tick).await,
+        }
+    }
+
+    async fn look(&mut self) -> Result<(), DriverError> {
+        match self {
+            Self::Postgres {
+                reader, recorder, ..
+            } => within(LOOK_LIMIT, recorder.look(reader)).await,
+            Self::Sqlite(recorder) => sqlite(recorder, SqliteRecorder::look).await,
+        }
+    }
+
+    /// The read at Stop.
+    async fn finish(&mut self) -> Result<(), DriverError> {
+        match self {
+            Self::Postgres {
+                hold,
+                reader,
+                recorder,
+                ..
+            } => within(STOP_LIMIT, recorder.finish(hold, reader)).await,
+            Self::Sqlite(recorder) => sqlite(recorder, SqliteRecorder::finish).await,
+        }
+    }
+
+    /// Whether anything is left to hear after the read at Stop.
+    async fn finish_late(&mut self) -> Result<(), DriverError> {
+        let Self::Postgres {
+            hold,
+            reader,
+            recorder,
+            ..
+        } = self
+        else {
+            return Ok(());
+        };
+        // The last write may still be on its way to the counters.
+        sleep(COUNTERS_LAG.saturating_sub(recorder.quiet_for())).await;
+        within(STOP_LIMIT, recorder.finish_late(hold, reader)).await
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, DriverError> + Send + 'static,
+) -> Result<T, DriverError> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.unwrap_or_else(|e| Err(DriverError::Message(e.to_string())))
+}
+
+/// Reads with the recorder on a thread that may block, and puts it back.
+async fn sqlite<T: Send + 'static>(
+    slot: &mut Option<Box<SqliteRecorder>>,
+    read: impl FnOnce(&mut SqliteRecorder) -> Result<T, DriverError> + Send + 'static,
+) -> Result<T, DriverError> {
+    let Some(mut recorder) = slot.take() else {
+        return Err(DriverError::Message("The last read didn't end".into()));
+    };
+    let (recorder, done) = blocking(move || {
+        let done = read(&mut recorder);
+        Ok((recorder, done))
+    })
+    .await?;
+    *slot = Some(recorder);
+    done
+}
+
 /// `work`, or an error when there is no answer within `limit`.
 async fn within<T>(
     limit: Duration,
@@ -285,15 +450,8 @@ async fn within<T>(
         .unwrap_or_else(|_| Err(DriverError::Message(NO_REPLY.into())))
 }
 
-async fn run(
-    progress: &Mutex<Progress>,
-    stop: &Notify,
-    limit: Duration,
-    hold: PostgresSession,
-    reader: PostgresSession,
-    mut recorder: Recorder,
-) {
-    let end = match watch(progress, stop, limit, &hold, &reader, &mut recorder).await {
+async fn run(progress: &Mutex<Progress>, stop: &Notify, limit: Duration, mut engine: Engine) {
+    let end = match watch(progress, stop, limit, &mut engine).await {
         Ok(end) => end,
         Err(e) => return lost(progress, e),
     };
@@ -302,17 +460,15 @@ async fn run(
         p.ended = Some(end);
         p.elapsed = Some(p.started.elapsed());
     });
-    if let Err(e) = within(STOP_LIMIT, recorder.finish(&hold, &reader)).await {
-        found(progress, &recorder);
+    if let Err(e) = engine.finish().await {
+        found(progress, &engine);
         return lost(progress, e);
     }
-    found(progress, &recorder);
+    found(progress, &engine);
     update(progress, |p| p.phase = RecordingPhase::Checking);
-    // The last write may still be on its way to the counters.
-    sleep(COUNTERS_LAG.saturating_sub(recorder.quiet_for())).await;
-    match within(STOP_LIMIT, recorder.finish_late(&hold, &reader)).await {
+    match engine.finish_late().await {
         Ok(()) => {
-            found(progress, &recorder);
+            found(progress, &engine);
             update(progress, |p| p.phase = RecordingPhase::Done);
         }
         Err(e) => lost(progress, e),
@@ -334,45 +490,35 @@ async fn watch(
     progress: &Mutex<Progress>,
     stop: &Notify,
     limit: Duration,
-    hold: &PostgresSession,
-    reader: &PostgresSession,
-    recorder: &mut Recorder,
+    engine: &mut Engine,
 ) -> Result<RecordingEnd, DriverError> {
+    let started = Instant::now();
     let mut look_at = Instant::now();
-    let mut alive_at = Instant::now() + KEEP_ALIVE;
-    let mut moved = false;
+    let mut due = false;
     loop {
         tokio::select! {
             () = stop.notified() => return Ok(RecordingEnd::Stopped),
             () = sleep(TICK) => {}
         }
-        if recorder.elapsed() >= limit {
+        if started.elapsed() >= limit {
             return Ok(RecordingEnd::TimeLimit);
         }
-        if hold.is_closed() {
-            return Err(DriverError::Message(
-                "The server closed the connection".into(),
-            ));
-        }
-        if Instant::now() >= alive_at {
-            if !session_ping(hold, NO_ANSWER).await {
-                return Err(DriverError::Message(NO_REPLY.into()));
-            }
-            alive_at = Instant::now() + KEEP_ALIVE;
-        }
-        moved |= within(NO_ANSWER, recorder.tick(reader)).await?;
-        // The counters name a big table up to this long after it was written.
-        let due = moved || recorder.quiet_for() < COUNTERS_LAG + LOOK_EVERY;
+        due |= engine.tick().await?;
         if due && Instant::now() >= look_at {
             let from = Instant::now();
-            // Stop doesn't wait for a look: the read that follows has it all.
-            tokio::select! {
-                () = stop.notified() => return Ok(RecordingEnd::Stopped),
-                looked = within(LOOK_LIMIT, recorder.look(reader)) => looked?,
+            if matches!(engine, Engine::Sqlite(_)) {
+                // Short, and its recorder comes back only when it's done.
+                engine.look().await?;
+            } else {
+                // Stop doesn't wait for a look: the read that follows has it all.
+                tokio::select! {
+                    () = stop.notified() => return Ok(RecordingEnd::Stopped),
+                    looked = engine.look() => looked?,
+                }
             }
-            found(progress, recorder);
-            look_at = Instant::now() + LOOK_EVERY.max(from.elapsed() * LOOK_SHARE);
-            moved = false;
+            found(progress, engine);
+            look_at = Instant::now() + engine.rest().max(from.elapsed() * LOOK_SHARE);
+            due = false;
         }
     }
 }

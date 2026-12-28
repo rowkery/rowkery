@@ -17,9 +17,11 @@ use super::introspect::{
 use super::{Column, Driver, DriverError, RowBatch, Value, BATCH_BYTES};
 
 mod health;
+mod recorder;
 
 const SQLITE_EXACT_COUNT_THRESHOLD: u64 = 10_000;
 
+pub use recorder::SqliteRecorder;
 pub use rusqlite::InterruptHandle as SqliteInterruptHandle;
 
 /// Version of the SQLite library linked into the app (`3.46.0`).
