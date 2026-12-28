@@ -920,6 +920,21 @@ const CODE_KEY: Record<string, string> = {
   ArrowDown: "Down",
 };
 
+/** The key a keydown is on, as chords name it: by e.code, so ⌥ doesn't change it. */
+function keyOf(code: string): string | undefined {
+  return /^(Key[A-Z]|Digit\d)$/.test(code) ? code.slice(-1) : CODE_KEY[code];
+}
+
+/** The chord a keydown makes, in `Chord.mac` form, or null while only modifiers (or a key chords don't name) are down. */
+export function chordOf(e: Parameters<typeof eventMatches>[0], mac: boolean): string | null {
+  // The keypad's Enter is another key than the one "Enter" names to the system.
+  const key = (e.code === "NumpadEnter" ? undefined : keyOf(e.code)) ?? (/^F([1-9]|1\d|20)$/.test(e.code) ? e.code : undefined);
+  if (!key || (!mac && e.metaKey)) return null;
+  const mod = mac ? e.metaKey : e.ctrlKey;
+  const mods = [mac && e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", mod && "Mod"];
+  return [...mods.filter(Boolean), key].join("+");
+}
+
 /** Whether a keydown is this chord (by e.code, so ⌥ and layouts don't matter). */
 export function eventMatches(
   e: { code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
@@ -927,8 +942,7 @@ export function eventMatches(
   mac: boolean,
 ): boolean {
   const { mods, key } = splitChord(mac ? chord.mac : (chord.other ?? chord.mac));
-  const code = /^(Key[A-Z]|Digit\d)$/.test(e.code) ? e.code.slice(-1) : CODE_KEY[e.code];
-  if (code !== key) return false;
+  if (keyOf(e.code) !== key) return false;
   return (
     e.metaKey === (mac && mods.has("Mod")) &&
     e.ctrlKey === (mods.has("Ctrl") || (!mac && mods.has("Mod"))) &&

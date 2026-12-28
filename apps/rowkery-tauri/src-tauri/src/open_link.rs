@@ -110,11 +110,7 @@ pub fn opened(app: &AppHandle, url: &str) {
     if let Ok(mut slot) = app.state::<PendingLink>().0.lock() {
         *slot = Some(link);
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    crate::come_forward(app);
     let _ = app.emit("open-link", ());
 }
 
