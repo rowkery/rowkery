@@ -8,6 +8,7 @@
 //  - search-id: a customer's ID pasted into ⌘K, the row it belongs to first;
 //  - shortcuts-and-keymaps-sheet: the shortcut sheet with a few keys used;
 //  - shortcuts-and-keymaps-keymap: the sheet's keymap picker open;
+//  - shortcuts-and-keymaps-any-app: the keys recorded in Settings › Keyboard;
 //  - shortcuts-and-keymaps-hints: the key hints while ⌘ is held;
 //  - shortcuts-and-keymaps-strips: a query tab with the editor's and the grid's key strips;
 //  - undo-and-esc-toast: the Undo toast after closing a query tab with SQL in it.
@@ -59,8 +60,8 @@ const SEED = {
 };
 
 /** openApp with the saved state seeded (`load_ui_state`). */
-async function seeded(o = {}) {
-  const src = `(${more.toString()})(${JSON.stringify(SEED)});`;
+async function seeded({ keys, ...o } = {}) {
+  const src = `(${more.toString()})(${JSON.stringify({ ...SEED, ...keys })});`;
   return openApp({ ...o, more: { content: src } });
 }
 
@@ -112,6 +113,16 @@ if (wanted("shortcuts-and-keymaps-sheet") || wanted("shortcuts-and-keymaps-keyma
   await page.hover('[data-keymap-option="tableplus"]');
   const head = await page.locator(".ks-sheet").boundingBox();
   await shot(page, "shortcuts-and-keymaps-keymap", { clip: { x: head.x, y: head.y, width: head.width, height: 260 }, mouse: false });
+  await context.close();
+}
+
+// The keys that open ⌘K from any app, recorded in Settings.
+if (wanted("shortcuts-and-keymaps-any-app")) {
+  const { context, page } = await seeded({ keys: { "rowkery.anyAppKey": "Ctrl+Alt+K" } });
+  await page.keyboard.press("Meta+Comma");
+  await page.click('[data-st-section="keyboard"]');
+  await page.waitForSelector("[data-st-any-app]");
+  await shot(page, "shortcuts-and-keymaps-any-app", { el: "[data-st-any-app]" });
   await context.close();
 }
 

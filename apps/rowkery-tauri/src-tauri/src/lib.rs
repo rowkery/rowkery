@@ -21,6 +21,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State};
 
+mod any_app_key;
 mod app_location;
 mod done_notify;
 #[cfg(feature = "e2e")]
@@ -1125,6 +1126,15 @@ fn close_after_hiding(window: &tauri::Window) {
             let _ = target.destroy();
         });
     });
+}
+
+/// Brings the window in front of the other apps, wherever it was.
+fn come_forward<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -2371,6 +2381,7 @@ pub fn run(mut timings: Timings) {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            any_app_key::set_any_app_key,
             sql_file::scan_sql_file,
             sql_file::run_sql_file,
             sql_file::cancel_sql_file,

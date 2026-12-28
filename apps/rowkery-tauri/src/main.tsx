@@ -84,6 +84,14 @@ if ("__TAURI_INTERNALS__" in window) {
   }).catch(() => {});
 }
 
+// The user's keys, pressed in any app (anyAppKey.ts): the shell brought the
+// window forward; App opens ⌘K.
+if ("__TAURI_INTERNALS__" in window) {
+  void listen("any-app-key", () => {
+    window.dispatchEvent(new CustomEvent("rowkery:any-app-key"));
+  }).catch(() => {});
+}
+
 // Files dragged onto the window (Tauri gives paths; an HTML drop doesn't)
 // arrive as `rowkery:file-drag` with `{ type, paths, x, y }` (CSS pixels in
 // the page, where the drop landed); stubbed proofs dispatch it directly.

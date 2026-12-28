@@ -106,6 +106,30 @@ These are the keys each keymap changes:
 
 For example, with TablePlus, <kbd>⌘T</kbd> opens a query tab, and New window moves to <kbd>⌥⌘T</kbd>.
 
+## Open ⌘K from any app
+
+An ID in Slack, a ticket or a log is usually one you want to look up. Give Rowkery a key of its own and you can get there from any app: copy the ID, press your keys, and Rowkery comes forward with <kbd>⌘K</kbd> open and empty. Then <kbd>⌘V</kbd> and <kbd>↵</kbd> [open the row](/search/#paste-an-id-to-find-its-row).
+
+It's off until you record the keys, because while it's on, those keys do nothing in your other apps.
+
+<Steps>
+
+### Open Settings › Keyboard
+
+Press <kbd>⌘,</kbd> and pick **Keyboard**.
+
+### Record the keys
+
+Click **Record keys** under **From any app** and press the keys you want: <kbd>⌘</kbd> or <kbd>⌃</kbd>, at least one more of <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>⌘</kbd>, and a letter, digit, arrow, F key or one of <kbd>.</kbd> <kbd>,</kbd> <kbd>/</kbd> <kbd>[</kbd> <kbd>]</kbd>. <kbd>Esc</kbd> leaves things as they were.
+
+</Steps>
+
+<Shot src="/img/shortcuts-and-keymaps-any-app.webp" width={560} height={73} alt="Settings › Keyboard, From any app: Open ⌘K, ready to paste an ID, with Turn off and the recorded keys ⌃⌥K." />
+
+Keys that Rowkery itself uses are refused, with the name of the command that has them. If your keys do nothing, another app or macOS probably has them: click them in Settings to record others. **Turn off** gives them back.
+
+The keys work while Rowkery is running, minimised or behind other windows. Rowkery never reads the clipboard for this; nothing is looked up until you paste. If a New connection sheet is open, Rowkery comes forward and leaves the sheet as it is.
+
 ## The menu bar
 
 Rowkery's own menus sit between the system's. The **Rowkery** menu has About, Services, Hide, Hide Others and Quit, and **Edit** has Undo, Redo, Cut, Copy, Paste and Select All, as in any Mac app. **View** also ends with Enter Full Screen, and **Window** starts with Minimize and Zoom.

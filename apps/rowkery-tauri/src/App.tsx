@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   closeWindow,
@@ -60,6 +61,8 @@ import { planSqliteOpen } from "./sqliteOpen";
 import { TitleBar } from "./TitleBar";
 import { FIRST_CHECK_MS, RECHECK_MS, lookForUpdate, watchIdleInstall, watchInstallFailures } from "./updates";
 import { SettingsPage, type SettingsSection } from "./SettingsPage";
+import { anyAppKey, holdAnyAppKey } from "./anyAppKey";
+import { formatChord } from "./commands";
 import { CmdHints } from "./CmdHints";
 import { forgetHistory } from "./queryHistory";
 import { loadWindows, saveWindows, type SavedTab } from "./windowStore";
@@ -1031,6 +1034,33 @@ function App() {
     window.addEventListener("rowkery:open-link", take);
     return () => window.removeEventListener("rowkery:open-link", take);
   }, [loaded]);
+
+  // The user's keys, pressed in any app: ⌘K, empty, whatever page was up. A
+  // sheet with something typed in it stays.
+  const anyAppKeyRef = useRef<() => void>(() => {});
+  anyAppKeyRef.current = () => {
+    if (newConnOpen || report) return;
+    setPopover(null);
+    setShortcutsOpen(false);
+    setNoticesOpen(false);
+    setConnectOpen(false);
+    setSettings(null);
+    setAgents(null);
+    // Closed first, so a ⌘K left open with text in it starts afresh.
+    flushSync(() => setPaletteOpen(false));
+    startSpan("palette-open");
+    setPaletteOpen(true);
+  };
+  useEffect(() => {
+    const open = () => anyAppKeyRef.current();
+    window.addEventListener("rowkery:any-app-key", open);
+    const keys = anyAppKey();
+    if (keys && "__TAURI_INTERNALS__" in window)
+      void holdAnyAppKey(keys).catch((e) =>
+        showToast(`${formatChord({ mac: keys }, isMacPlatform())} won't open Rowkery from other apps`, String(e), "error"),
+      );
+    return () => window.removeEventListener("rowkery:any-app-key", open);
+  }, []);
 
   // A click on a "done" banner: the window and tab it was about, or the
   // proposal's review. A window or tab closed since then leaves things as they are.
