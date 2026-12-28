@@ -1,3 +1,4 @@
+import { recording } from "./anyAppKey";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import React, { useEffect } from "react";
@@ -51,6 +52,7 @@ installStrayErrorToast();
 // it on `rowkery:command`. ⌘W is File > Close Tab, so it never closes the app.
 if (isMacPlatform() && "__TAURI_INTERNALS__" in window) {
   void listen<string>("menu-command", (e) => {
+    if (recording.menuPick) return recording.menuPick(e.payload);
     // A pick made with its accelerator (⌘W) counts as a use of the key.
     noteMenuCommand(e.payload);
     window.dispatchEvent(new CustomEvent("rowkery:command", { detail: e.payload }));

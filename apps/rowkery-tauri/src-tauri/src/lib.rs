@@ -1130,6 +1130,9 @@ fn close_after_hiding(window: &tauri::Window) {
 
 /// Brings the window in front of the other apps, wherever it was.
 fn come_forward<R: tauri::Runtime>(app: &AppHandle<R>) {
+    // After ⌘H the window counts as not visible, and `set_focus` skips those.
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

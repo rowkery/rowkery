@@ -2,8 +2,16 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { AgentIcon, DownloadIcon, KeyboardIcon } from "./icons";
 import { PageBack, usePageFocus } from "./Inspector";
 import { KEYMAPS, KEYMAP_CHORDS, setKeymap, useKeymap } from "./keymaps";
-import { anyAppKey, keysRefused, holdAnyAppKey, setAnyAppKey, useAnyAppKey } from "./anyAppKey";
-import { chordOf, formatChord, keysFor } from "./commands";
+import {
+  holdAnyAppKey,
+  keysRefused,
+  recording as recorder,
+  releaseAnyAppKey,
+  setAnyAppKey,
+  useAnyAppKey,
+  useAnyAppKeyRefused,
+} from "./anyAppKey";
+import { chordOf, commandById, formatChord, keysFor } from "./commands";
 import { Keys } from "./Keys";
 import { useGlideHover } from "./motion";
 import { isMacPlatform } from "./platform";
@@ -272,6 +280,8 @@ function KeyboardSection({ onShortcuts }: { onShortcuts: () => void }) {
 function AnyAppKey() {
   const saved = useAnyAppKey();
   const mac = isMacPlatform();
+  const notHeld = useAnyAppKeyRefused();
+  useKeymap(); // Another keymap may use the saved keys.
   const [recording, setRecording] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -279,9 +289,16 @@ function AnyAppKey() {
   // the saved ones, new or old, work again.
   useEffect(() => {
     if (!recording) return;
-    void holdAnyAppKey(null).catch(() => {});
-    return () => void holdAnyAppKey(anyAppKey()).catch(() => {});
-  }, [recording]);
+    recorder.menuPick = (id) => {
+      const chord = commandById(id)?.chord;
+      if (chord) setProblem(keysRefused(chord, mac));
+    };
+    void releaseAnyAppKey().catch(() => {});
+    return () => {
+      recorder.menuPick = null;
+      void holdAnyAppKey().catch(() => {});
+    };
+  }, [recording, mac]);
   const set = (chord: string | null) =>
     setAnyAppKey(chord)
       .then(
@@ -301,20 +318,22 @@ function AnyAppKey() {
     if (!recording || (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey)) return;
     e.preventDefault();
     e.stopPropagation();
+    if (e.repeat || /^(Shift|Control|Alt|Meta|OS)/.test(e.code) || e.key === "CapsLock") return;
     if (e.key === "Escape") return stop();
     const chord = chordOf(e, mac);
-    if (!chord) return;
-    const refused = keysRefused({ mac: chord }, mac);
+    const refused = chord ? keysRefused({ mac: chord }, mac) : "Use a letter, a digit, an arrow or an F key";
     if (refused) setProblem(refused);
     else void set(chord);
   };
+  const wrong =
+    problem ?? (saved && !recording ? (notHeld ? "The system wouldn't take these keys" : keysRefused({ mac: saved }, mac)) : null);
   return (
     <div className="st-group" role="group" aria-label="Open Rowkery from any app" data-st-any-app>
       <h3 className="st-h3">From any app</h3>
       <div className="st-any-app">
         <span className="st-card-label">Open {keysFor("command-palette", mac)}</span>
-        <span className="st-card-detail" role="status" data-st-problem={problem ? "" : undefined}>
-          {problem ?? "ready to paste an ID"}
+        <span className="st-card-detail" role="status" data-st-problem={wrong ? "" : undefined}>
+          {wrong ?? "ready to paste an ID"}
         </span>
         <span className="mcp-grow" />
         {saved && !recording && (
@@ -328,6 +347,8 @@ function AnyAppKey() {
           className="mcp-btn"
           data-st-record={recording ? "recording" : "idle"}
           aria-label={saved && !recording ? `${formatChord({ mac: saved }, mac)}, record other keys` : undefined}
+          // Pressed again it stops recording, not through a blur the click would undo.
+          onMouseDown={(e) => recording && e.preventDefault()}
           onClick={(e) => {
             // WebKit doesn't focus a clicked button, and the keys go to the focus.
             e.currentTarget.focus();

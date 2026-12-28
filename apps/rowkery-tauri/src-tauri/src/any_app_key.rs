@@ -6,7 +6,9 @@
 use std::str::FromStr;
 
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{
+    Builder, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+};
 
 /// Takes `keys` (an accelerator, `CmdOrCtrl+Alt+K`) system-wide in place of
 /// the ones before, or none. Not `async`: macOS wants the plugin made on the
@@ -23,7 +25,7 @@ pub fn set_any_app_key(app: AppHandle, keys: Option<String>) -> Result<(), Strin
             .map_err(|e| e.to_string())?;
     }
     let Some(keys) = keys else { return Ok(()) };
-    let shortcut = Shortcut::from_str(&keys).map_err(|e| e.to_string())?;
+    let shortcut = parse(&keys)?;
     if !loaded {
         let plugin = Builder::new().with_handler(|app, _, event| {
             if event.state() == ShortcutState::Pressed {
@@ -36,6 +38,17 @@ pub fn set_any_app_key(app: AppHandle, keys: Option<String>) -> Result<(), Strin
     app.global_shortcut()
         .register(shortcut)
         .map_err(|e| e.to_string())
+}
+
+/// The keys, unless every app needs them: ⌘ or ⌃ and one more modifier, as
+/// `keysRefused` (anyAppKey.ts) asks for.
+fn parse(keys: &str) -> Result<Shortcut, String> {
+    let shortcut = Shortcut::from_str(keys).map_err(|e| e.to_string())?;
+    let main = Modifiers::SUPER | Modifiers::CONTROL;
+    if !shortcut.mods.intersects(main) || shortcut.mods.iter().count() < 2 {
+        return Err("Needs ⌘ or ⌃ and one more modifier".into());
+    }
+    Ok(shortcut)
 }
 
 #[cfg(test)]
@@ -66,7 +79,10 @@ mod tests {
             .chain((1..=20).map(|n| format!("F{n}")))
         {
             let keys = format!("CmdOrCtrl+Ctrl+Alt+Shift+{key}");
-            assert!(Shortcut::from_str(&keys).is_ok(), "{keys}");
+            assert!(parse(&keys).is_ok(), "{keys}");
+        }
+        for keys in ["K", "CmdOrCtrl+V", "Alt+Shift+K"] {
+            assert!(parse(keys).is_err(), "{keys}");
         }
     }
 }

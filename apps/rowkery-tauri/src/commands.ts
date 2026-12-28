@@ -927,7 +927,8 @@ function keyOf(code: string): string | undefined {
 
 /** The chord a keydown makes, in `Chord.mac` form, or null while only modifiers (or a key chords don't name) are down. */
 export function chordOf(e: Parameters<typeof eventMatches>[0], mac: boolean): string | null {
-  const key = keyOf(e.code) ?? (/^F([1-9]|1\d|20)$/.test(e.code) ? e.code : undefined);
+  // The keypad's Enter is another key than the one "Enter" names to the system.
+  const key = (e.code === "NumpadEnter" ? undefined : keyOf(e.code)) ?? (/^F([1-9]|1\d|20)$/.test(e.code) ? e.code : undefined);
   if (!key || (!mac && e.metaKey)) return null;
   const mod = mac ? e.metaKey : e.ctrlKey;
   const mods = [mac && e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", mod && "Mod"];

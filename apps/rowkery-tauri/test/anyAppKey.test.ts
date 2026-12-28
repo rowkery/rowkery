@@ -18,6 +18,7 @@ describe("chordOf", () => {
     ["Space", "⌃⌥", "Ctrl+Alt+Space"],
     ["AltLeft", "⌥⌘", null],
     ["Quote", "⌥⌘", null],
+    ["NumpadEnter", "⌥⌘", null],
   ])("%s with %s is %s on a Mac", (code, held, chord) => expect(chordOf(press(code, held), true)).toBe(chord));
 
   it("reads Ctrl as the main modifier elsewhere", () => {
@@ -38,5 +39,7 @@ describe("keysRefused", () => {
   it("names what has the keys already", () => {
     expect(keysRefused({ mac: "Shift+Mod+O" }, true)).toMatch(/^⇧⌘O is .* in Rowkery$/);
     expect(keysRefused({ mac: "Alt+Mod+H" }, true)).toBe("⌥⌘H is taken by macOS");
+    expect(keysRefused({ mac: "Shift+Mod+4" }, true)).toBe("⇧⌘4 is taken by macOS");
+    expect(keysRefused({ mac: "Alt+Mod+Z" }, true)).toBe("⌥⌘Z is Undo in Rowkery");
   });
 });

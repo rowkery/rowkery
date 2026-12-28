@@ -97,6 +97,8 @@ check(/^Hold Ctrl and/.test(await text("[data-st-problem]")), "Ctrl+C alone is r
 await page.keyboard.press("Control+Shift+O");
 check(/in Rowkery$/.test(await text("[data-st-problem]")), `Rowkery's own keys are refused (${await text("[data-st-problem]")})`);
 await shot("2-refused");
+await page.keyboard.press("Control+Alt+;");
+check(/^Use a letter/.test(await text("[data-st-problem]")), "a key that can't be one says which can");
 
 // 2 · Recorded, and put back when recording is called off.
 await page.keyboard.press("Control+Alt+J");
@@ -115,6 +117,14 @@ await page.keyboard.press("Escape");
 await recording(false);
 await page.waitForTimeout(50);
 check((await held()) === "CmdOrCtrl+Alt+J" && !!(await page.$(settings)), "Esc puts them back and stays on the page");
+await page.click(`${settings} [data-st-option="tableplus"]`);
+await page.click(record);
+await recording(true);
+await page.keyboard.press("Alt+Control+T"); // New window there
+check(/New window in Rowkery$/.test(await text("[data-st-problem]")), "a keymap's own keys are refused, not run");
+await page.click(record);
+await recording(false);
+await page.click(`${settings} [data-st-option="rowkery"]`);
 await page.click(record);
 await page.click(`${settings} [data-st-section="updates"]`);
 await page.waitForTimeout(50);
@@ -157,5 +167,18 @@ check((await held()) === null && (await text(record)) === "Record keys", "Turn o
 await relaunch(true);
 await page.waitForFunction(() => document.body.innerText.includes("won't open Rowkery from other apps"), null, { timeout: 3000 });
 check(true, "keys the system refuses at launch say so");
+await openKeyboard();
+check(/wouldn't take/.test(await text("[data-st-problem]")), "and so does Settings");
+await shot("5-refused-by-the-system");
+await page.evaluate(() => sessionStorage.removeItem("refuse"));
+
+// 5 · The keymap picked later uses the saved keys.
+await page.evaluate(() => sessionStorage.setItem("ui", JSON.stringify({ version: 1, keys: { "rowkery.anyAppKey": "Shift+Mod+L" } })));
+await page.reload();
+await page.waitForSelector('[data-testid="workspace"]');
+await openKeyboard();
+check(!(await page.$("[data-st-problem]")), "keys no command has are fine");
+await page.click(`${settings} [data-st-option="datagrip"]`);
+check(/in Rowkery$/.test(await text("[data-st-problem]")), `a keymap that uses them says so (${await text("[data-st-problem]")})`);
 
 await browser.close();

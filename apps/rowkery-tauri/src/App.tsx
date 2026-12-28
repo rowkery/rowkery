@@ -1056,8 +1056,8 @@ function App() {
     window.addEventListener("rowkery:any-app-key", open);
     const keys = anyAppKey();
     if (keys && "__TAURI_INTERNALS__" in window)
-      void holdAnyAppKey(keys).catch((e) =>
-        showToast(`${formatChord({ mac: keys }, isMacPlatform())} won't open Rowkery from other apps`, String(e), "error"),
+      void holdAnyAppKey().catch(() =>
+        showToast(`${formatChord({ mac: keys }, isMacPlatform())} won't open Rowkery from other apps`, "The system wouldn't take the keys. Record others in Settings › Keyboard.", "error"),
       );
     return () => window.removeEventListener("rowkery:any-app-key", open);
   }, []);
