@@ -41,7 +41,9 @@
 //! the Sessions tab and the spare never wait: past the cap their session is
 //! used once and closed, not kept. Hover prefetch counts too but never waits
 //! or keeps a place from a tab: it skips the prefetch when the cap is full,
-//! and gives its session up when a tab needs the place. The MCP server is a
+//! and gives its session up when a tab needs the place. A recording's two
+//! sessions stay out while it runs, and it doesn't start without two places
+//! (see `recording`). The MCP server is a
 //! process of its own, outside this.
 
 use std::collections::{HashMap, HashSet};
@@ -263,6 +265,9 @@ pub(crate) enum Slot {
     /// Run SQL file: used for one file, then closed (the file's `SET`s stay
     /// on it), never parked.
     SqlFile,
+    /// A recording's two sessions: out from its start to its end, never
+    /// parked.
+    Recording,
 }
 
 type Key = (String, Slot);
@@ -590,6 +595,19 @@ impl<S: PoolSession> SessionPool<S> {
         }
     }
 
+    /// Whether `places` can be had under `connection_id`'s cap, by closing
+    /// idle sessions if need be. Nothing is closed or taken.
+    pub fn has_room(&mut self, connection_id: &str, places: usize) -> bool {
+        let cap = self.cap(connection_id);
+        let idle = self.parked.values().filter(|p| {
+            p.session.connection_id() == connection_id
+                && p.session.holds()
+                && (p.session.is_closed() || !at_risk(&p.session))
+        });
+        let idle = idle.count() + self.prefetchers_under(&cap).len();
+        cap.available_permits() + idle >= places
+    }
+
     /// Takes out a parked session of `connection_id` that can be closed to
     /// free its place: a dead one first, then the least recently used with
     /// no cursor, then one with a cursor of ours or a tab's `USE` / `SET`
@@ -659,11 +677,12 @@ impl<S: PoolSession> SessionPool<S> {
     }
 
     /// The slot's own session, else the window's spare (never for the
-    /// Sessions tab, which would leave the next query a cold start).
+    /// Sessions tab or a recording, which would leave the next query a cold
+    /// start).
     fn take(&mut self, window_id: &str, slot: Slot, generation: u64) -> Option<Parked<S>> {
         let own = (window_id.to_string(), slot);
         let spare = (window_id.to_string(), Slot::Spare);
-        let spare = (slot != Slot::Monitor).then_some(spare);
+        let spare = (!matches!(slot, Slot::Monitor | Slot::Recording)).then_some(spare);
         std::iter::once(own)
             .chain(spare)
             .find_map(|k| self.parked.remove(&k))

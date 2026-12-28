@@ -54,6 +54,7 @@ mod busy;
 mod mysql;
 mod pool;
 mod prefetch;
+mod recording;
 mod sessions;
 use busy::{Busy, HoldUntilFinished, Work};
 pub use busy::{BusyWork, Held};
@@ -62,6 +63,7 @@ pub use prefetch::{
     APPLICATION_NAME as PREFETCH_APPLICATION_NAME, MAX_ENTRIES as PREFETCH_MAX_ENTRIES,
     PREFETCH_ROWS,
 };
+pub use recording::{RecordingEnd, RecordingPhase, RecordingState, TIME_LIMIT as RECORDING_LIMIT};
 pub use rowkery_core::db::postgres::{HeldLock, StopKind};
 pub use sessions::{SessionRow, SessionTab, StopOutcome};
 
@@ -246,6 +248,19 @@ enum Command {
     Health {
         window_id: String,
         respond_to: oneshot::Sender<Result<HealthReport, String>>,
+    },
+    StartRecording {
+        window_id: String,
+        limit: Duration,
+        respond_to: oneshot::Sender<Result<(), String>>,
+    },
+    StopRecording {
+        window_id: String,
+    },
+    Recording {
+        window_id: String,
+        seen: Option<u64>,
+        respond_to: oneshot::Sender<Option<RecordingState>>,
     },
     SessionLocks {
         window_id: String,
@@ -658,6 +673,9 @@ struct CoreState {
     config_seq: u64,
     windows: HashMap<String, WindowTarget>,
     window_interrupts: HashMap<(String, u64), CancelSlot>,
+    /// Each window's recording, running or done, until it's dropped.
+    recordings: HashMap<String, recording::Recording>,
+    next_recording_id: u64,
     next_query_id: AtomicU64,
     /// Warm Postgres sessions per window and query tab.
     pool: SharedPool,
@@ -2521,6 +2539,8 @@ fn open_window_now(
         }
         Ok(target) => {
             state.windows.insert(window_id.clone(), target.clone());
+            // It recorded the database the window leaves.
+            state.recordings.remove(&window_id);
             // Re-pointing drops the old target's warm sessions (and SQLite
             // connections).
             let (generation, stale) = match state.pool.lock() {
@@ -2620,6 +2640,7 @@ fn window_transactions(state: &CoreState, window_id: &str, held: bool) -> Vec<u6
 /// Forgets a window, closes its sessions and cancels its queries.
 fn close_window_now(state: &mut CoreState, window_id: String) {
     state.windows.remove(&window_id);
+    state.recordings.remove(&window_id);
     if let Ok(mut tabs) = state.sqlite_tabs.lock() {
         drop_conns(tabs.forget_window(&window_id));
     }
@@ -3103,6 +3124,8 @@ fn run_sql_file(
 /// server sessions to show.
 const PLAN_WOULD_WRITE: &str = "Working out this plan would change data (a function in it writes), so Rowkery stopped it. Nothing was changed.";
 
+const RECORD_SQLITE: &str = "Recording a SQLite file isn't possible yet";
+
 /// The Sessions target of a MySQL window; `None` for any other window.
 fn mysql_sessions(state: &CoreState, window_id: &str) -> Option<sessions::MysqlTarget> {
     let Some(WindowTarget::Mysql {
@@ -3137,32 +3160,43 @@ fn with_postgres<T, F, Fut>(
     F: FnOnce(sessions::Target) -> Fut,
     Fut: std::future::Future<Output = Result<T, DriverError>> + Send + 'static,
 {
-    match state.windows.get(&window_id).cloned() {
-        None => {
-            let _ = respond_to.send(Err("This window is not connected".into()));
+    match postgres_target(state, &window_id, "SQLite has no other sessions to show") {
+        Ok(target) => {
+            let work = work(target);
+            state.runtime.spawn(async move {
+                let _ = respond_to.send(work.await.map_err(driver_error_message));
+            });
         }
-        Some(WindowTarget::Sqlite { .. }) => {
-            let _ = respond_to.send(Err("SQLite has no other sessions to show".into()));
+        Err(message) => {
+            let _ = respond_to.send(Err(message));
         }
-        Some(WindowTarget::Mysql { .. }) => {
-            let _ = respond_to.send(Err(mysql::LATER.into()));
-        }
+    }
+}
+
+/// How to reach a Postgres window's server; for a SQLite window, `sqlite`
+/// says why not.
+fn postgres_target(
+    state: &CoreState,
+    window_id: &str,
+    sqlite: &str,
+) -> Result<sessions::Target, String> {
+    match state.windows.get(window_id).cloned() {
+        None => Err("This window is not connected".into()),
+        Some(WindowTarget::Sqlite { .. }) => Err(sqlite.into()),
+        Some(WindowTarget::Mysql { .. }) => Err(mysql::LATER.into()),
         Some(WindowTarget::Postgres {
             connection_id,
             config,
         }) => {
             let pool = state.pool.clone();
-            let generation = pool.lock().map(|p| p.generation(&window_id)).unwrap_or(0);
-            let work = work(sessions::Target {
+            let generation = pool.lock().map(|p| p.generation(window_id)).unwrap_or(0);
+            Ok(sessions::Target {
                 pool,
-                window_id,
+                window_id: window_id.to_string(),
                 generation,
                 connection_id,
                 config,
-            });
-            state.runtime.spawn(async move {
-                let _ = respond_to.send(work.await.map_err(driver_error_message));
-            });
+            })
         }
     }
 }
@@ -4367,6 +4401,40 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
             }
             _ => with_postgres(state, window_id, respond_to, sessions::health),
         },
+        Command::StartRecording {
+            window_id,
+            limit,
+            respond_to,
+        } => match postgres_target(state, &window_id, RECORD_SQLITE) {
+            Ok(target) => {
+                state.next_recording_id += 1;
+                let started = recording::Recording::start(
+                    state.next_recording_id,
+                    &state.runtime,
+                    target,
+                    limit,
+                    state.recordings.remove(&window_id),
+                    respond_to,
+                );
+                state.recordings.insert(window_id, started);
+            }
+            Err(message) => {
+                let _ = respond_to.send(Err(message));
+            }
+        },
+        Command::StopRecording { window_id } => {
+            if let Some(recording) = state.recordings.get(&window_id) {
+                recording.stop();
+            }
+        }
+        Command::Recording {
+            window_id,
+            seen,
+            respond_to,
+        } => {
+            let recording = state.recordings.get(&window_id);
+            let _ = respond_to.send(recording.and_then(|r| r.state(seen)));
+        }
         Command::SessionLocks {
             window_id,
             pid,
@@ -4563,6 +4631,8 @@ impl CoreBridge {
                     config_seq: 0,
                     windows: HashMap::new(),
                     window_interrupts: HashMap::new(),
+                    recordings: HashMap::new(),
+                    next_recording_id: 0,
                     next_query_id: AtomicU64::new(1),
                     pool: pool.clone(),
                     mysql_pool,
@@ -5223,6 +5293,38 @@ impl CoreBridge {
             respond_to,
         })
         .ok_or_else(|| "Reading health was interrupted".to_string())?
+    }
+
+    /// Records what other programs write to the window's database, until
+    /// [`Self::stop_recording`] or [`RECORDING_LIMIT`]. Returns once writes
+    /// are being recorded; the window's last recording then goes.
+    pub fn start_recording(&self, window_id: &str) -> Result<(), String> {
+        self.start_recording_for(window_id, RECORDING_LIMIT)
+    }
+
+    fn start_recording_for(&self, window_id: &str, limit: Duration) -> Result<(), String> {
+        self.send_command(|respond_to| Command::StartRecording {
+            window_id: window_id.to_string(),
+            limit,
+            respond_to,
+        })
+        .ok_or_else(|| "Starting to record was interrupted".to_string())?
+    }
+
+    /// Ends the window's recording and reads what was written.
+    pub fn stop_recording(&self, window_id: &str) {
+        let window_id = window_id.to_string();
+        let _ = self.command_tx.send(Command::StopRecording { window_id });
+    }
+
+    /// How the window's recording is going; its report comes along unless
+    /// the caller has `seen` that revision.
+    pub fn recording(&self, window_id: &str, seen: Option<u64>) -> Option<RecordingState> {
+        self.send_command(|respond_to| Command::Recording {
+            window_id: window_id.to_string(),
+            seen,
+            respond_to,
+        })?
     }
 
     /// The table locks session `pid` holds.
