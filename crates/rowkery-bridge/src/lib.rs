@@ -37,6 +37,7 @@ use rowkery_core::import::{ImportCounts, ImportError, ImportSpec};
 use rowkery_core::plan::{self, Plan, PlanFacts};
 use rowkery_core::query_util::apply_browse_limit;
 use rowkery_core::reach::Reach;
+use rowkery_core::recording::Recording;
 use rowkery_core::safety::{
     check_sql, hold_for, pages_by_cursor, plain_read, Dialect, SafeMode, SafetyHold, StatementKind,
 };
@@ -63,8 +64,10 @@ pub use prefetch::{
     APPLICATION_NAME as PREFETCH_APPLICATION_NAME, MAX_ENTRIES as PREFETCH_MAX_ENTRIES,
     PREFETCH_ROWS,
 };
-pub use recording::{RecordingEnd, RecordingPhase, RecordingState, TIME_LIMIT as RECORDING_LIMIT};
 pub use rowkery_core::db::postgres::{HeldLock, StopKind};
+pub use rowkery_core::recording::{
+    RecordingEnd, RecordingPhase, RecordingState, TIME_LIMIT as RECORDING_LIMIT,
+};
 pub use sessions::{SessionRow, SessionTab, StopOutcome};
 
 #[derive(Debug)]
@@ -674,7 +677,7 @@ struct CoreState {
     windows: HashMap<String, WindowTarget>,
     window_interrupts: HashMap<(String, u64), CancelSlot>,
     /// Each window's recording, running or done, until it's dropped.
-    recordings: HashMap<String, recording::Recording>,
+    recordings: HashMap<String, Recording>,
     next_recording_id: u64,
     next_query_id: AtomicU64,
     /// Warm Postgres sessions per window and query tab.
@@ -4414,10 +4417,10 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
         } => match recording_source(state, &window_id) {
             Ok(source) => {
                 state.next_recording_id += 1;
-                let started = recording::Recording::start(
+                let started = Recording::start(
                     state.next_recording_id,
                     &state.runtime,
-                    source,
+                    recording::open(source),
                     limit,
                     state.recordings.remove(&window_id),
                     respond_to,

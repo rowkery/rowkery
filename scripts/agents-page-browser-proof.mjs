@@ -363,6 +363,7 @@ check((await page.$$('[data-ag-panel] li')).length === 10, "What can the agent d
 check(/tick every table it reads/.test(await page.textContent("[data-ag-join-note]")), "it says a view or join needs every table it reads ticked");
 const toolList = await page.$$eval(".ag-tools code", (els) => els.map((el) => el.textContent));
 check(toolList.includes("sessions"), `Available tools lists sessions: ${toolList.join(", ")}`);
+check(toolList.includes("start_recording") && toolList.includes("stop_recording"), "and the two recording tools");
 await page.keyboard.press("Escape");
 await page.waitForSelector('[data-testid="ag-can-do"]', { state: "detached" });
 check(!!(await page.$(settings)), "Esc closes the sheet and keeps Settings");

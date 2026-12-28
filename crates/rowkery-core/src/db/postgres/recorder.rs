@@ -26,7 +26,7 @@ use tokio_postgres::{Client, Row};
 use super::{map_query_error, PostgresSession};
 use crate::db::{DriverError, EngineKind};
 use crate::recording::{
-    clip, compare, report, ChangeKind, RecordedChange, RecordedColumn, RecordedTable,
+    clip, compare, report, ChangeKind, Origin, RecordedChange, RecordedColumn, RecordedTable,
     RecordingReport, TableState, Timed, TABLE_ROWS,
 };
 
@@ -80,11 +80,28 @@ struct Facts {
     locked: bool,
     row_security: bool,
     columns: Vec<RecordedColumn>,
+    /// Each column's number, which a rename leaves as it is.
+    numbers: Vec<i16>,
     /// Places in `columns` of the primary key, else of a unique key that
     /// can't be NULL.
     key: Vec<usize>,
     /// Rows inserted, updated and deleted, as the server counts them.
     counts: [i64; 3],
+}
+
+impl Facts {
+    /// The names `now` had when it was this.
+    fn origin_of(&self, now: &Facts) -> Origin {
+        let named = |n: &i16| {
+            let place = self.numbers.iter().position(|was| was == n)?;
+            Some(self.columns[place].name.clone())
+        };
+        Origin {
+            schema: self.schema.clone(),
+            name: self.name.clone(),
+            columns: Some(now.numbers.iter().map(named).collect()),
+        }
+    }
 }
 
 /// What the last read of a table found.
@@ -385,7 +402,7 @@ impl Recorder {
     pub fn report(&self) -> RecordingReport {
         let mut tables = Vec::new();
         let mut changes = Vec::new();
-        for found in self.found.values() {
+        for (oid, found) in &self.found {
             let quiet = matches!(found.state, TableState::Compared | TableState::Created)
                 && found.unseen == 0
                 && found.more == 0
@@ -408,6 +425,7 @@ impl Recorder {
                 more_removed: found.more_removed,
                 unseen: found.unseen,
                 row_security: found.facts.row_security,
+                origin: self.base.get(oid).map(|was| was.origin_of(&found.facts)),
             });
         }
         report(tables, changes)
@@ -959,6 +977,7 @@ async fn facts(session: &PostgresSession) -> Result<HashMap<u32, Facts>, DriverE
             columns: columns
                 .map(|(name, type_name)| RecordedColumn { name, type_name })
                 .collect(),
+            numbers: numbers.clone(),
             shape: row.get(10),
             key: key.iter().filter_map(place).collect(),
             counts: [row.get(12), row.get(13), row.get(14)],
@@ -1119,6 +1138,7 @@ mod tests {
             schema: "public".into(),
             name: "t".into(),
             file: 1,
+            numbers: Vec::new(),
             shape: String::new(),
             pages,
             readable: true,

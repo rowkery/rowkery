@@ -17,7 +17,7 @@ use rowkery_core::health::HealthReport;
 use rowkery_core::safety::SafeMode;
 
 /// Longest a call waits to open a session.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Longest a call waits on a session once open: the statement limit, and
 /// time beside it for the plan check and the guards.
@@ -725,7 +725,7 @@ impl Store {
 
 /// The saved config with the database swapped in and safe mode forced to
 /// Read-only, which opens the session with `default_transaction_read_only`.
-fn read_only(pg: &PostgresConnection, database: &str) -> PostgresConnection {
+pub(crate) fn read_only(pg: &PostgresConnection, database: &str) -> PostgresConnection {
     let mut config = pg.clone();
     config.database = database.to_string();
     config.safe_mode = SafeMode::ReadOnly;

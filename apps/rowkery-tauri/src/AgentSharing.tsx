@@ -1307,6 +1307,8 @@ const TOOLS: [string, string][] = [
   ["query", "Run one read-only SELECT"],
   ["sessions", "What's running and who blocks whom"],
   ["health", "Unused indexes, dead rows, slowest queries"],
+  ["start_recording", "Record every row any program writes, up to 10 minutes"],
+  ["stop_recording", "Stop, and read the rows written on shared tables"],
   ["propose_change", "Send an INSERT, UPDATE or DELETE for you to review"],
   ["check_proposal", "Whether you committed or rejected it"],
 ];

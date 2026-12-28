@@ -3,6 +3,10 @@
 //! into moments (one click in the app under test, usually). Reading them is
 //! the engine's part (`db::postgres::Recorder`).
 
+mod run;
+
+pub use run::{Engine, Recording, RecordingEnd, RecordingPhase, RecordingState, TIME_LIMIT};
+
 use serde::{Deserialize, Serialize};
 
 /// Rows listed per table; the rest are only counted.
@@ -47,6 +51,20 @@ pub struct RecordedTable {
     pub unseen: u64,
     /// Row security hides some rows from this login.
     pub row_security: bool,
+    /// What it was at Record; `None` for a table made since. For what an
+    /// agent may see, so the window isn't sent it.
+    #[serde(skip)]
+    pub origin: Option<Origin>,
+}
+
+/// A table's names when recording started.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub schema: String,
+    pub name: String,
+    /// The name each of the table's columns had, `None` for one added since;
+    /// or `None` when that can't be told.
+    pub columns: Option<Vec<Option<String>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +265,7 @@ mod tests {
             more_removed: false,
             unseen: 0,
             row_security: false,
+            origin: None,
         }
     }
 

@@ -2992,3 +2992,107 @@ async fn a_materialized_view_answers_for_what_it_was_built_from() {
     .expect("cleanup");
     std::env::remove_var("ROWKERY_CONFIG_DIR");
 }
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_recording_shows_writes_on_shared_tables_only() {
+    let dir = std::env::temp_dir().join(format!("rowkery-mcp-rec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ROWKERY_CONFIG_DIR", dir.to_string_lossy().to_string());
+    let password = std::env::var("ROWKERY_PG_PASSWORD").unwrap_or_else(|_| "rowkery".into());
+    store_secret(ID, SecretKind::DbPassword, &password).expect("store password");
+    let setup = open_session(ID.into(), pg_config()).await.expect("connect");
+    let run = async |sql: &str| session_execute(&setup, sql).await.expect("write");
+    run(
+        "DROP TABLE IF EXISTS mcp_rec_users, mcp_rec_log, mcp_rec_child, mcp_rec_events, mcp_rec_case, mcp_rec_open, mcp_rec_open_old CASCADE;
+         CREATE TABLE mcp_rec_users (id int PRIMARY KEY, name text, email text,
+           domain text GENERATED ALWAYS AS (split_part(email, '@', 2)) STORED);
+         CREATE TABLE mcp_rec_log (id int PRIMARY KEY, line text);
+         CREATE TABLE mcp_rec_child (extra text) INHERITS (mcp_rec_log);
+         CREATE TABLE mcp_rec_case (id int PRIMARY KEY, email text, \"Email\" text);
+         CREATE TABLE mcp_rec_open (id int PRIMARY KEY, line text);
+         INSERT INTO mcp_rec_log VALUES (5, 'hidden');
+         CREATE TABLE mcp_rec_events (id int, email text) PARTITION BY LIST (id);
+         CREATE TABLE mcp_rec_events_1 PARTITION OF mcp_rec_events FOR VALUES IN (1);
+         INSERT INTO mcp_rec_users VALUES (1, 'Ann', 'ann@x.y'), (2, 'Bo', 'bo@x.y')",
+    )
+    .await;
+    let mut pg = pg_config();
+    pg.allow_mcp = true;
+    pg.mcp_hidden_tables = vec!["public.mcp_rec_log".into()];
+    pg.masked_columns = [(
+        pg.database.clone(),
+        vec![
+            "public.mcp_rec_users.email".to_string(),
+            "public.mcp_rec_events.email".to_string(),
+            "public.mcp_rec_case.Email".to_string(),
+        ],
+    )]
+    .into();
+    save(pg);
+    let mcp = RowkeryMcp::default();
+    let on = || json!({ "connection": ID });
+    call(&mcp, "start_recording", on()).await.expect("start");
+    run(
+        "UPDATE mcp_rec_users SET email = 'new@secret.z' WHERE id = 1;
+         DELETE FROM mcp_rec_users WHERE id = 2;
+         INSERT INTO mcp_rec_log VALUES (1, 'hidden');
+         INSERT INTO mcp_rec_child VALUES (2, 'hidden', 'hidden');
+         INSERT INTO mcp_rec_events VALUES (1, 'part@secret.z');
+         INSERT INTO mcp_rec_case VALUES (1, 'open', 'case@secret.z')",
+    )
+    .await;
+    let out = call(&mcp, "stop_recording", on()).await.expect("stop");
+    let text = out.to_string();
+    // Not the generated column that gives the address away either.
+    for kept_back in ["x.y", "secret.z", "hidden", "mcp_rec_log", "mcp_rec_child"] {
+        assert!(!text.contains(kept_back), "{text}");
+    }
+    let changes: Vec<&Json> = out["moments"]
+        .as_array()
+        .expect("moments")
+        .iter()
+        .flat_map(|m| m["changes"].as_array().expect("changes"))
+        .filter(|c| c["table"].as_str().is_some_and(|t| t.contains("mcp_rec")))
+        .collect();
+    assert_eq!(changes.len(), 4, "{text}");
+    assert_eq!(changes[0]["key"], json!({ "id": "1" }));
+    assert!(changes[0]["was"]["domain"].to_string().contains("masked:"));
+    assert_eq!(changes[1]["row"]["name"], "Bo");
+    assert_eq!(changes[2]["table"], "public.mcp_rec_events_1");
+    assert!(changes[2]["row"]["email"].to_string().contains("masked:"));
+    assert_eq!(changes[3]["row"]["email"], "open");
+    // Renamed: judged by what they were as well.
+    call(&mcp, "start_recording", on()).await.expect("start");
+    run("ALTER TABLE mcp_rec_users DROP COLUMN domain;
+         ALTER TABLE mcp_rec_users RENAME COLUMN email TO email_old;
+         ALTER TABLE mcp_rec_users ADD COLUMN email text;
+         DELETE FROM mcp_rec_users WHERE id = 1;
+         ALTER TABLE mcp_rec_open RENAME TO mcp_rec_open_old;
+         DROP TABLE mcp_rec_child;
+         ALTER TABLE mcp_rec_log RENAME TO mcp_rec_open;
+         DELETE FROM mcp_rec_open WHERE id = 5")
+    .await;
+    let out = call(&mcp, "stop_recording", on()).await.expect("stop");
+    let text = out.to_string();
+    for kept_back in ["secret.z", "hidden"] {
+        assert!(!text.contains(kept_back), "{text}");
+    }
+    // It lets go of the server.
+    let mut open = json!(null);
+    rowkery_core::db::postgres::session_query_stream(
+        &setup,
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'Rowkery %'
+            AND datname = current_database() AND state = 'idle in transaction'",
+        |batch, _| {
+            open = json!(format!("{:?}", batch.rows[0][0]));
+            Ok(())
+        },
+    )
+    .await
+    .expect("activity");
+    assert_eq!(open, "Int(0)");
+    run("DROP TABLE mcp_rec_users, mcp_rec_open, mcp_rec_open_old, mcp_rec_events, mcp_rec_case")
+        .await;
+}

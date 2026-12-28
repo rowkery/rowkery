@@ -23,6 +23,9 @@ mod lineage;
 pub mod mask;
 pub mod picker;
 pub mod proposals;
+mod recording;
+#[cfg(test)]
+mod recording_tests;
 pub mod samples;
 pub mod sessions;
 mod target;
@@ -62,7 +65,9 @@ without running the query. Columns the user marked sensitive come back masked (m
 digits; the same value always gives the same stand-in). You can return or count a masked column (on SQLite \
 only return it) but not filter, sort, group or join on it; describe_table lists them. For a slow or stuck database, sessions shows \
 what's running, what each session waits on and who blocks whom, and health shows what will hurt soon \
-(unused or missing indexes, dead rows, ids running out, the slowest queries). Queries never change data: the session is \
+(unused or missing indexes, dead rows, ids running out, the slowest queries). \
+To see what the app you're working on really writes, call start_recording, use the app or run its tests, then stop_recording \
+lists every row added, changed or removed in between, old values next to new. Queries never change data: the session is \
 read-only. To change data, call propose_change with the INSERT, UPDATE or DELETE statements and why: \
 the user reviews a dry run in Rowkery and commits or rejects it, and check_proposal tells you which. \
 Don't send a rejected change again. Before a change, describe_table shows the columns, defaults, keys \
@@ -168,6 +173,7 @@ pub struct RowkeryMcp {
     stores: Arc<std::sync::Mutex<Stores>>,
     /// The client's name from its handshake, kept with what it proposes.
     client: Arc<std::sync::Mutex<Option<String>>>,
+    recording: Arc<recording::Slot>,
 }
 
 fn schema(properties: Json, required: &[&str]) -> Arc<Map<String, Json>> {
@@ -244,6 +250,20 @@ fn tools() -> Vec<Tool> {
             "health",
             "What will hurt soon on the database, from its catalog and statistics (on Postgres no table is read; on SQLite it walks the file's pages): IDs running out, transaction age, inactive replication slots, unused and repeated indexes, foreign keys with no index, dead rows, never-analyzed tables, long idle transactions, and on Postgres the slowest queries from pg_stat_statements. Each finding has its numbers, how far to trust it and the SQL that would fix it, which you can't run: tell the user. Only shared tables are covered: left_out counts a check's findings on tables not shared, and a foreign key's unshared parent is not named. Query text has its values replaced by ?.",
             json!({ "connection": connection, "database": database }),
+            &["connection"],
+        ),
+        tool(
+            "start_recording",
+            "Record every row any program adds, changes or removes in a database, until stop_recording or 10 minutes. Use it to check what an app or a test really writes. It only reads, and it records everyone's writes, not just your app's. While it runs, Postgres can't clean up old row versions, and a SQLite file in WAL mode can't shrink its log, so stop it as soon as you're done, and don't use it on a busy production database. One at a time; the last one's rows are gone when a new one starts.",
+            json!({ "connection": connection, "database": database }),
+            &["connection"],
+        ),
+        tool(
+            "stop_recording",
+            "Stop the recording and list what was written, grouped by time (at_s, seconds since the start): added and removed rows with their values (NULLs left out), changed rows with key, was and now. Values come as text. On tables not shared with you, writes are only mentioned; masked columns stay masked (for short text and whole numbers, with the stand-in query gives). On Postgres it takes about 10 seconds, for the server's last counters. If state is reading, call it again. An answer stops at 64 KB: next_skip says where to go on, and tables is only in the first.",
+            json!({ "connection": connection, "database": database,
+                    "table": { "type": "string", "description": "List only this table's rows" },
+                    "skip": { "type": "integer", "minimum": 0, "description": "Leave out this many rows: next_skip from the last answer" } }),
             &["connection"],
         ),
         Tool::new(
@@ -402,6 +422,7 @@ impl RowkeryMcp {
                 .iter()
                 .any(|c| c.allow_mcp() && c.id() == id)
         });
+        recording::forget_unshared(&self.recording, config);
     }
 
     /// Drops the target's store once a call leaves it holding nothing and
@@ -462,6 +483,14 @@ impl RowkeryMcp {
         };
         entry.connection = Some(target.id().to_string());
         entry.database = Some(target.database.clone());
+        // Waited for before the store, so other calls can go on.
+        let mut ended = None;
+        if name == "stop_recording" {
+            match recording::end(&self.recording, &target).await {
+                Ok(recording) => ended = Some(recording),
+                Err(e) => return (Err(e), entry, false),
+            }
+        }
         let shared = self.stores().entry(target.key()).or_default().clone();
         let mut store = shared.lock().await;
         // A call that waited behind a long one runs as the config is now.
@@ -522,6 +551,19 @@ impl RowkeryMcp {
                 list_sessions(&mut store, &target, include_idle, &mut entry).await
             }
             "health" => database_health(&mut store, &target).await,
+            "start_recording" => recording::start(&self.recording, &mut store, &target).await,
+            "stop_recording" => match ended {
+                Some(ended) => {
+                    let skip = args.get("skip").and_then(Json::as_u64).unwrap_or(0) as usize;
+                    recording::answer(ended, &mut store, &target, arg(args, "table"), skip)
+                        .await
+                        .map(|(out, rows)| {
+                            entry.rows = Some(rows as u64);
+                            out
+                        })
+                }
+                None => Err(recording::NONE.into()),
+            },
             "propose_change" => {
                 let client = self.client.lock().ok().and_then(|c| c.clone());
                 propose(&mut store, &target, args, client).await
@@ -537,7 +579,9 @@ impl RowkeryMcp {
         drop(store);
         drop(shared);
         self.forget_idle(&target.key());
-        (outcome, entry, target.record.mcp_samples())
+        // Recorded rows are never written to disk.
+        let keep = target.record.mcp_samples() && name != "stop_recording";
+        (outcome, entry, keep)
     }
 }
 
@@ -1027,6 +1071,21 @@ pub(crate) async fn refuse_credentials(
     }
 }
 
+/// The key a connection's values are masked with.
+async fn mask_key(target: &Target) -> Result<String, String> {
+    // Off the async threads: it can wait on the app's keychain prompt.
+    let id = target.id().to_string();
+    let key = tokio::task::spawn_blocking(move || rowkery_core::secrets::mask_key(&id))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|key| key.map_err(|e| e.to_string()));
+    key.map_err(|e| {
+        format!(
+            "Refused: Rowkery couldn't read the key it masks values with from the keychain ({e})."
+        )
+    })
+}
+
 /// A read's rows shaped for the agent as they arrive (masked places as
 /// stand-ins, long text cut), so no more than the cap and 64 KB is held.
 #[derive(Default)]
@@ -1210,15 +1269,7 @@ async fn run_read(
     let mask_key = if masked_at.is_empty() || plan_only {
         None
     } else {
-        // Off the async threads: it can wait on the app's keychain prompt.
-        let id = target.id().to_string();
-        let key = tokio::task::spawn_blocking(move || rowkery_core::secrets::mask_key(&id))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|key| key.map_err(|e| e.to_string()));
-        Some(key.map_err(|e| {
-            format!("Refused: Rowkery couldn't read the key it masks values with from the keychain ({e}).")
-        })?)
+        Some(mask_key(target).await?)
     };
 
     let mut big = Vec::new();
