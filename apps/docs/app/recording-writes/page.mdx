@@ -39,6 +39,17 @@ While you're [Presenting](/sensitive-columns-and-presenting/), columns marked se
 
 Neither database keeps which program wrote a row, so the list has every write to the database while you recorded: your app, its background jobs, a teammate on the same staging database, and your own edits in Rowkery.
 
+## With your agent
+
+An agent connected through [MCP](/connecting-to-agents/) can record too, without you pressing anything: it calls `start_recording`, uses your app or runs a test, and `stop_recording` gives it the rows. That way it can check what its own code really writes.
+
+- It sees only the tables you shared with it, and columns marked sensitive come back as stand-ins. That covers old values and removed rows, which its queries can't reach.
+- Its recording is separate from the one in the tab. It doesn't show in the window, but both calls are in the activity log on the Agents page.
+- It runs for 10 minutes at most, one at a time, and has the same effect on your database as yours, described below.
+- The rows are kept in memory only, until its next recording, or until you turn sharing off or the agent quits. The activity log keeps how many there were, and no sample of them.
+
+[MCP tools](/mcp-tools/#example-a-recording) shows what it gets back.
+
 ## What it can't show
 
 When something can't be listed, a line at the end of the list says so.

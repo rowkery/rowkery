@@ -3,6 +3,10 @@
 //! into moments (one click in the app under test, usually). Reading them is
 //! the engine's part (`db::postgres::Recorder`).
 
+mod run;
+
+pub use run::{Engine, Recording, RecordingEnd, RecordingPhase, RecordingState, TIME_LIMIT};
+
 use serde::{Deserialize, Serialize};
 
 /// Rows listed per table; the rest are only counted.

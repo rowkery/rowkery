@@ -253,10 +253,10 @@ fn a_recording_needs_two_places() {
         };
         let (respond_to, started) = oneshot::channel();
         let limit = Duration::from_secs(60);
-        let recording = crate::recording::Recording::start(
+        let recording = rowkery_core::recording::Recording::start(
             1,
             runtime.handle(),
-            crate::recording::Source::Postgres(Box::new(target)),
+            crate::recording::open(crate::recording::Source::Postgres(Box::new(target))),
             limit,
             None,
             respond_to,

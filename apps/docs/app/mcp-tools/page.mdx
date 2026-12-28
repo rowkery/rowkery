@@ -96,6 +96,46 @@ The notes an agent can see are `text over 200 chars was cut`, `stopped at N rows
 
 `explain` takes the same `sql` and returns `plan`, one line per step (for example `Seq Scan on public.orders  rows≈1200000  cost 20000`). It can also hold `slowest_step`, a `hint` (with `hint_sql`, such as a `CREATE INDEX`, when the hint has one) and `query_would_refuse`, the refusal `query` would give the same SQL. It reads the plan with `EXPLAIN`, never `EXPLAIN ANALYZE`, so the query never runs.
 
+## Example: a recording
+
+To check what your app really writes, the agent calls `start_recording` with `{ "connection": "arcade" }`, uses the app or runs a test, and calls `stop_recording` with the same input:
+
+```json
+{
+  "state": "done",
+  "ended": "stopped",
+  "recorded_s": 8,
+  "tables": [{ "table": "public.wallets", "changed": 1 }],
+  "moments": [
+    {
+      "at_s": 3.2,
+      "changes": [
+        {
+          "table": "public.wallets",
+          "change": "changed",
+          "key": { "id": "7" },
+          "was": { "balance_cents": "1200" },
+          "now": { "balance_cents": "1700" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | What it holds |
+| --- | --- |
+| `state` | `done`, or `reading` while Rowkery still reads the tables after the stop. The agent calls again for the rows |
+| `ended` | `stopped`, `time limit` after 10 minutes, or `connection lost` with why |
+| `tables` | Each table written to, how many of its rows are listed, and `notes` on what can't be |
+| `moments` | The writes, grouped by when they happened. `at_s` is seconds since the start |
+| `change` | `added`, `changed`, `removed`, `added, then removed`, or `saved again, same values` |
+| `row`, `key`, `was`, `now` | An added or removed row without its NULLs. For a changed one, its key and the columns that changed. Values are text |
+| `next_skip` | Only there when the answer stopped at 64 KB: the `skip` to send for the rest |
+| `not_shared` | How many tables you haven't shared were written to. They aren't named |
+
+A recording can't show more than the agent may read. A table has to be shared both when the recording starts and when its rows are read, and a column marked sensitive at either time comes back as a stand-in. A table is left out if one of its sensitive columns was renamed or removed in between. [Recording](/recording-writes/#with-your-agent) has the rest.
+
 ## Example: a proposed change
 
 The agent can't write, but it can ask you to. It sends the statements and a reason you'll read beside them:
@@ -252,6 +292,13 @@ In a `sessions` answer, a query that reads a table you haven't shared shows as `
 ### Health
 
 A `health` answer covers only the tables you shared: a finding on another table is left out and counted in the check's `left_out`, so a check whose findings were all left out doesn't read as fine, and a foreign key whose parent you didn't share names it as `(a table not shared with agents)`. Its slowest queries read as in `sessions`. A check the login can't run says `needs_role` with the role (`pg_monitor`), and one that waited too long on a locked table says so under `unavailable`. See [Health](/health/) for what each check means.
+
+### Recordings
+
+| Message | What it means |
+| --- | --- |
+| `A recording is already running, on connection ID, database NAME. stop_recording ends it and returns its rows.` | An agent's server records one database at a time |
+| `No recording on this database. start_recording starts one.` | `stop_recording` was called with nothing recorded, after the agent restarted, or after sharing was turned off |
 
 ### Proposed changes
 
