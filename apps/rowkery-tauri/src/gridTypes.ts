@@ -62,13 +62,14 @@ export interface GridEditing {
   removeInsert: (id: number) => void;
   duplicate: (rows: number[]) => void;
   toggleDelete: (rows: number[]) => void;
-  paste: (row: number, col: number, block: (string | null)[][]) => void;
+  /** `rowOf`: where a shown row is in the result, when the grid shows them in another order. */
+  paste: (row: number, col: number, block: (string | null)[][], rowOf?: (row: number) => number) => void;
   /** The foreign key picker's search of the referenced table. */
   searchKey?: (col: number, query: string) => Promise<KeyChoice[]>;
   /** A new row ⌘I just added: its first column's editor opens. */
   focusInsert?: number;
-  /** The loaded rows under the selection (⌘D duplicates them, ⌫ marks them). */
-  onSelection?: (rows: number[], col: number) => void;
+  /** The loaded rows under the selection (⌘D duplicates them, ⌫ marks them). `part`: the cell shows one key of the column's json. */
+  onSelection?: (rows: number[], col: number, part?: boolean) => void;
 }
 
 export type GridFilterOp = "=" | "IS DISTINCT FROM" | "IS NULL" | "IS NOT NULL" | "BETWEEN";

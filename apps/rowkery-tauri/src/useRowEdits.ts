@@ -89,7 +89,7 @@ export function useRowEdits(o: Options) {
   const optsRef = useRef(o);
   optsRef.current = o;
   const [focusInsert, setFocusInsert] = useState<number>();
-  const [selection, setSelection] = useState<{ rows: number[]; col: number }>({ rows: [], col: -1 });
+  const [selection, setSelection] = useState<{ rows: number[]; col: number; part?: boolean }>({ rows: [], col: -1 });
   /**
    * Each tab's ⌘Z and ⇧⌘Z steps, in memory only. A step applies only while
    * the tab's buffer is still the one it left; anything else that changes
@@ -237,7 +237,7 @@ export function useRowEdits(o: Options) {
 
   /** A pasted block, cell by cell from the ring; what falls outside, or doesn't parse, is left. */
   const paste = useCallback(
-    (row: number, col: number, block: (string | null)[][]) => {
+    (row: number, col: number, block: (string | null)[][], rowOf = (r: number) => r) => {
       let total = 0;
       let staged = 0;
       update((b) => {
@@ -245,7 +245,7 @@ export function useRowEdits(o: Options) {
         block.forEach((line, i) =>
           line.forEach((text, j) => {
             total++;
-            const r = row + i;
+            const r = rowOf(row + i);
             const c = col + j;
             const ed = editors[c];
             const key = r < rows.length ? keyOf(r) : null;
@@ -336,7 +336,7 @@ export function useRowEdits(o: Options) {
       paste,
       searchKey,
       focusInsert,
-      onSelection: (picked, col) => setSelection({ rows: picked, col }),
+      onSelection: (picked, col, part) => setSelection({ rows: picked, col, part }),
     };
   }, [tableTab, o.shown, refusal, editors, buffer, version, names, states, stage, update, keyOf, keyRefusal, insertRow, duplicate, toggleDelete, paste, searchKey, focusInsert]);
 
@@ -357,9 +357,9 @@ export function useRowEdits(o: Options) {
     refusal: tableTab ? refusal : null,
     rowsEditable,
     cellEditable,
-    /** Set NULL can run: the column takes NULL and the row isn't marked for delete (as the grid's ⌥⇧N checks). */
+    /** Set NULL can run: the column takes NULL, the row isn't marked for delete (as the grid's ⌥⇧N checks), and it wouldn't empty more than the cell shows. */
     cellNullable:
-      cellEditable && !!editors[selection.col]?.nullable && (oneRow === undefined || states.get(oneRow)?.mark !== "delete"),
+      cellEditable && !selection.part && !!editors[selection.col]?.nullable && (oneRow === undefined || states.get(oneRow)?.mark !== "delete"),
     rowsSelected: rowsEditable && selection.rows.length > 0,
     /** Every row under the selection is marked for delete: ⌫ and the menu restore them. */
     rowsMarked: selection.rows.length > 0 && selection.rows.every((r) => states.get(r)?.mark === "delete"),

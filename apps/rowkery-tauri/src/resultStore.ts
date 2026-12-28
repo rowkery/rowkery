@@ -288,13 +288,21 @@ export class ResultRows {
   prefixOf: ResultRows | null = null;
   private chunks: Chunk[] = [];
   private last = 0;
-  length = 0;
+  private count = 0;
   /**
    * Column profiles of the first rows: from the frame that completed the
    * sample, from `summarizeRows` for rows built here, or the rows these were
    * sorted or paged from. Null until then.
    */
-  profiles: WireProfile[] | null = null;
+  get profiles(): WireProfile[] | null {
+    return this.shapes;
+  }
+
+  set profiles(profiles: WireProfile[] | null) {
+    this.shapes = profiles;
+  }
+
+  private shapes: WireProfile[] | null = null;
   /** Bumps on every append; `useResultRows` re-renders on it. */
   version = 0;
   private listeners = new Set<() => void>();
@@ -312,7 +320,7 @@ export class ResultRows {
     const r = new ResultRows();
     r.base = base.base ?? base;
     r.order = base.order ? Uint32Array.from(order, (i) => base.order![i]!) : Uint32Array.from(order);
-    r.length = r.order.length;
+    r.count = r.order.length;
     r.profiles = base.profiles;
     return r;
   }
@@ -321,6 +329,11 @@ export class ResultRows {
   startsWith(other: ResultRows): boolean {
     for (let r: ResultRows | null = this; r; r = r.prefixOf) if (r === other) return true;
     return false;
+  }
+
+  /** How many there are now. */
+  get length(): number {
+    return this.count;
   }
 
   /** The rows a client sort reads, or these. */
@@ -379,7 +392,7 @@ export class ResultRows {
   private push(chunk: Chunk) {
     if (chunk.length === 0) return;
     this.chunks.push(chunk);
-    this.length += chunk.length;
+    this.count += chunk.length;
     this.version++;
     this.scheduleNotify();
   }
@@ -414,6 +427,11 @@ export class ResultRows {
     }
     const cb = c.columns?.[col];
     return !cb || (cb.nulls[i >> 3] & (1 << (i & 7))) !== 0;
+  }
+
+  /** NULL only because the row's document has no such key (an opened json column): it prints nothing. */
+  isMissing(_row: number, _col: number): boolean {
+    return false;
   }
 
   /** The cell as a tagged value (one object per call; prefer `text` / `number` in loops). */

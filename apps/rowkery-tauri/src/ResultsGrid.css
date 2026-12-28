@@ -249,6 +249,51 @@
   background: var(--hover);
 }
 
+/* A json column opened as columns: its keys sit on one tint, under its name. */
+.rg-header-cell.rg-json-key {
+  background: var(--fill);
+}
+
+/* Keys of an object inside the opened one: a step darker, so its neighbours don't read as its keys. */
+.rg-header-cell.rg-json-key.rg-json-inner {
+  background: var(--fill-h);
+}
+
+.rg-header .rg-header-cell.rg-json-key:hover {
+  background: var(--fill-h);
+}
+
+.rg-json-heads {
+  display: flex;
+  gap: 6px;
+  max-width: 100%;
+  height: 15px;
+}
+
+.rg-header-cell.rg-json-key.rg-num .rg-json-heads {
+  align-self: flex-start;
+}
+
+.rg-json-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  height: 15px;
+  padding: 0 3px;
+  margin-left: -3px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: none;
+  color: var(--mute);
+  font: 500 11px/15px var(--sans);
+}
+
+.rg-json-toggle:hover {
+  background: var(--fill-h);
+  color: var(--text);
+}
+
 /* The sort glyph, ▲ / ▼ in the accent: what you asked for. */
 .rg-sort {
   flex-shrink: 0;

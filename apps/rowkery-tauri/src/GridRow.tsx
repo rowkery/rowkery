@@ -144,6 +144,7 @@ export const Row = memo(function Row({
     if (active) cls += " rg-cell-active";
     if (sel) cls += " rg-cell-sel";
     if (find) cls += find === "current" ? " rg-find rg-find-current" : " rg-find";
+    const missing = isNull && !staged && rows.isMissing(r, ci);
     const hidden = looks.hidden[ci];
     const lit = litCol === ci && !active && !hidden && !staged;
     if (lit) cls += " rg-cell-lit";
@@ -153,7 +154,7 @@ export const Row = memo(function Row({
     if (moved) cls += " rg-cell-moved";
     // A number keeps its right edge: the old one goes before it, whole or not at all.
     const before = looks.numeric[ci] || rows.isNumber(r, ci);
-    const beside = moved && fitsBeside(isNull ? NULL_CHIP : text, old, widths[ci], !before) && (
+    const beside = moved && fitsBeside(missing ? "" : isNull ? NULL_CHIP : text, old, widths[ci], !before) && (
       <s className="rg-was" data-was>{clipText(old, CELL_TITLE_CHARS)}</s>
     );
     cells.push(
@@ -163,7 +164,7 @@ export const Row = memo(function Row({
         role="gridcell"
         aria-colindex={ci + 2}
         aria-selected={sel || active}
-        aria-label={moved ? `${isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}, was ${clipText(old, CELL_TITLE_CHARS)}` : undefined}
+        aria-label={moved ? `${missing ? "Not set" : isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}, was ${clipText(old, CELL_TITLE_CHARS)}` : undefined}
         data-col={ci}
         data-edited={staged ? "" : undefined}
         data-lit={lit ? "" : undefined}
@@ -175,13 +176,13 @@ export const Row = memo(function Row({
         style={{ width: widths[ci] }}
         data-hidden={hidden ? "" : undefined}
         title={
-          hidden ? undefined : staged ? `Was ${wasText(staged.was)} · Esc reverts` : `${isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}${moved ? `\nWas ${clipText(old, CELL_TITLE_CHARS)}` : ""}`
+          hidden ? undefined : staged ? `Was ${wasText(staged.was)} · Esc reverts` : `${missing ? "Not set" : isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}${moved ? `\nWas ${clipText(old, CELL_TITLE_CHARS)}` : ""}`
         }
       >
         {before && beside}
         {hidden ? (
           HIDDEN_TEXT
-        ) : isNull ? (
+        ) : missing ? null : isNull ? (
           <span data-testid="rg-null" className="rg-null">NULL</span>
         ) : looks.timestamp[ci] ? (
           <TimestampText text={text} />

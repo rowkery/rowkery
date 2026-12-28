@@ -13,7 +13,7 @@ import {
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { firstLine } from "./comments";
-import { CloseIcon, EyeOffIcon, KeyIcon, LinkIcon } from "./icons";
+import { ChevronDownIcon, ChevronRightIcon, CloseIcon, EyeOffIcon, KeyIcon, LinkIcon } from "./icons";
 import { HIDDEN_TEXT } from "./presenting";
 import type { Column, QueryResultDto, Value } from "./types";
 import { CellEditor, type EditMove } from "./CellEditor";
@@ -29,11 +29,13 @@ import { rowToJson, type QuickLookLinks } from "./QuickLook";
 import { binEdge, columnProfiles, profileCaption, profileSample } from "./columnProfile";
 import { chipLiteral, readsAsNull } from "./filterChips";
 import { ResultRows, useResultRows, valueText } from "./resultStore";
-import { nextMark, shownChanges, type RerunMarks } from "./rerun";
+import { nextMark, shownChanges, type GridMarks, type RerunMarks } from "./rerun";
 import type { SortKey } from "./tableSort";
 import { ProfileBar } from "./GridProfileBar";
 import { Row, type ColumnLooks } from "./GridRow";
 import { isIdText, mayHoldIds, sharedStart } from "./cellTone";
+import { cellAfter, cellId, isKeyCell } from "./jsonColumns";
+import { useJsonColumns, type JsonView } from "./useJsonColumns";
 import { COL_DEFAULT, COL_MAX_AUTO_WIDTH, COL_MIN_WIDTH, ROW_HEIGHT, WIDTH_SAMPLE_ROWS, columnWindow, initialWidths } from "./gridLayout";
 import { selRect, single, type CellPos, type Selection } from "./gridSelection";
 import type { EditTarget, GridEditing, GridFilterOp, KeyColumns, QuickLookView } from "./gridTypes";
@@ -90,7 +92,9 @@ function findIn(
   }
 }
 
-interface Props {
+interface GridProps {
+  /** Whose grid it is: a tab keeps its opened json columns. */
+  tabKey?: string;
   result: QueryResultDto | null;
   /** Staged edits and the editors (table tabs); null where rows can't be edited at all. */
   editing?: GridEditing | null;
@@ -166,6 +170,16 @@ interface Props {
   nextChangeAsk?: number;
   /** Header menu: Mark as sensitive / Unmark sensitive. */
   onMarkColumn?: (column: string, marked: boolean) => void;
+  /** Bumped to open or close the selected cell's json column, else the first (⌘K). */
+  jsonAsk?: number;
+}
+
+interface Props extends Omit<GridProps, "moved"> {
+  moved?: GridMarks | null;
+  /** The result as it ran: `result` is a new one whenever a json column opens. */
+  run: QueryResultDto | null;
+  /** The json columns, while any can open (useJsonColumns.ts). */
+  json: JsonView | null;
 }
 
 /** Keys that keep their own meaning on a selected cell instead of starting a filter. */
@@ -174,6 +188,8 @@ const RESERVED_KEYS = new Set([" ", "?", "#", "/"]);
 /** Pointer this close to the sheet's edge while dragging scrolls it. */
 const AUTOSCROLL_EDGE = 24;
 const HEADER_HEIGHT = 46;
+/** ↵ on a json key edits the whole document: more room than a key's column has. */
+const JSON_EDITOR_MIN_WIDTH = 360;
 
 /** Without a window's state (tests, a bare grid) only copying and Quick Look are offered. */
 const NO_COMMAND_STATE = { hasRows: true } as CommandState;
@@ -182,8 +198,9 @@ const NO_COMMAND_STATE = { hasRows: true } as CommandState;
  * ⌥⇧N and the cell menu's Set NULL: the column takes NULL and the row isn't
  * marked for delete (useRowEdits' `cellNullable` greys the command the same way).
  */
-function canSetNull(editing: GridEditing, row: number, col: number): boolean {
-  return !editing.refusal && !!editing.editors[col]?.nullable && editing.rowState(row)?.mark !== "delete";
+function canSetNull(editing: GridEditing, row: number, col: number, json: JsonView | null): boolean {
+  // On a json key it would empty the whole document.
+  return !isKeyCell(json?.cells[col]) && !editing.refusal && !!editing.editors[col]?.nullable && editing.rowState(row)?.mark !== "delete";
 }
 
 /** ⌥⇧N (Ctrl+Alt+N), matched by code. */
@@ -217,11 +234,73 @@ function isAppend(before: QueryResultDto | null, result: QueryResultDto | null):
   );
 }
 
+/**
+ * Where row `r` of `before` is in `now`, when `now` has the same rows (and
+ * maybe a page more) with other json columns open, or its page sorted in by a
+ * key. Null for any other result.
+ */
+function rowsAfter(before: QueryResultDto | null, now: QueryResultDto | null): ((r: number) => number) | null {
+  if (!before || !now || !now.rows.source.startsWith(before.rows.source)) return null;
+  let at: Map<number, number> | null = null;
+  return (r) => {
+    const src = before.rows.sourceRow(r);
+    if (now.rows.sourceRow(r) === src) return r;
+    if (!at) {
+      at = new Map();
+      for (let i = 0; i < now.rows.length; i++) at.set(now.rows.sourceRow(i), i);
+    }
+    return at.get(src) ?? -1;
+  };
+}
+
 /** Memoized: a parent re-render with the same props (a tick, a keystroke elsewhere) skips the grid. */
-export const ResultsGrid = memo(ResultsGridView);
+export const ResultsGrid = memo(function ResultsGrid(props: GridProps) {
+  const { result, editing, importRows, moved, hiddenGrips, json, dropSort } = useJsonColumns({
+    tab: props.tabKey ?? "",
+    result: props.result,
+    editing: props.editing,
+    importRows: props.importRows,
+    moved: props.moved,
+    hidden: props.hiddenColumns,
+    hiddenGrips: props.hiddenGrips,
+  });
+  const byKey = !!json?.sort.length;
+  const { onSort, onSortColumn } = props;
+  return (
+    <ResultsGridView
+      {...props}
+      result={result}
+      run={props.result}
+      editing={editing}
+      importRows={importRows}
+      moved={moved}
+      hiddenGrips={hiddenGrips}
+      json={json}
+      sort={byKey ? json.sort : props.sort}
+      sortMode={byKey ? "client" : props.sortMode}
+      onSort={
+        onSort &&
+        ((column, secondary) => {
+          dropSort();
+          onSort(column, secondary && !byKey);
+        })
+      }
+      onSortColumn={
+        onSortColumn &&
+        ((column, desc) => {
+          dropSort();
+          onSortColumn(column, desc);
+        })
+      }
+      // Sorted by a key, a page loading by itself would shuffle the rows being read: Load more still can.
+      onNearEnd={byKey ? undefined : props.onNearEnd}
+    />
+  );
+});
 
 function ResultsGridView({
   result,
+  run,
   editing,
   importRows,
   columnWidths,
@@ -257,7 +336,15 @@ function ResultsGridView({
   moved,
   nextChangeAsk,
   onMarkColumn,
+  json,
+  jsonAsk,
 }: Props) {
+  const isKey = (c: number) => isKeyCell(json?.cells[c]);
+  /** A column by more than its name or place, where json can open. */
+  const idOf = (c: number) => json?.cells[c] && cellId(json.cells[c]!);
+  const byKey = !!json?.sort.length;
+  /** The result's rows and columns, while keys stand in for some of them. */
+  const opened = json?.cells.some(isKeyCell) ? json : null;
   const parentRef = useRef<HTMLDivElement>(null);
   const columns: Column[] = result?.columns ?? EMPTY_COLUMNS;
   const rows = result?.rows ?? EMPTY_ROWS;
@@ -271,7 +358,7 @@ function ResultsGridView({
   );
 
   const [widths, setWidths] = useState<number[]>(() =>
-    initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns),
+    initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns, json?.cells),
   );
   /** How many rows the widths were sized from (streamed results size again as rows arrive). */
   const sizedFrom = useRef(Math.min(rows.length, WIDTH_SAMPLE_ROWS));
@@ -319,7 +406,7 @@ function ResultsGridView({
   const dragCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    setWidths(initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns));
+    setWidths(initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns, json?.cells));
     sizedFrom.current = Math.min(rows.length, WIDTH_SAMPLE_ROWS);
     // Size once per result shape, not on every row batch.
   }, [columnNamesKey, columnWidths, keyColumns, hiddenColumns]);
@@ -331,7 +418,7 @@ function ResultsGridView({
   useEffect(() => {
     if (sizedFrom.current >= WIDTH_SAMPLE_ROWS || rowCount <= sizedFrom.current) return;
     sizedFrom.current = Math.min(rowCount, WIDTH_SAMPLE_ROWS);
-    const fit = initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns);
+    const fit = initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns, json?.cells);
     setWidths((w) => (w.length === fit.length ? w.map((x, i) => Math.max(fit[i] > COL_MAX_AUTO_WIDTH ? x : Math.min(x, COL_MAX_AUTO_WIDTH), fit[i])) : fit));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowCount]);
@@ -339,13 +426,16 @@ function ResultsGridView({
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenuAt(null), []);
   // Right-click a header: sort, hide, copy its name. A hidden-column grip: show them.
-  const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number; column: string } | null>(null);
+  const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number; column: string; id?: string } | null>(null);
+  const menuCol = headerMenu ? columns.findIndex((c, i) => c.name === headerMenu.column && idOf(i) === headerMenu.id) : -1;
+  const menuCell = json?.cells[menuCol];
+  const labelOf = (id: string) => json?.cells.flatMap((c) => c.heads).find((h) => h.id === id)?.label ?? "";
   const closeHeaderMenu = useCallback(() => setHeaderMenu(null), []);
   const [gripMenu, setGripMenu] = useState<{ x: number; y: number; names: string[] } | null>(null);
   const closeGripMenu = useCallback(() => setGripMenu(null), []);
   // A table tab's cell menu adds the three filter rows for the cell under the ring.
   const filterCell =
-    onFilter && sel && !multi && sel.active.row < rows.length && columns[sel.active.col]
+    onFilter && sel && !multi && !isKey(sel.active.col) && sel.active.row < rows.length && columns[sel.active.col]
       ? {
           column: columns[sel.active.col],
           isNull: rows.isNull(sel.active.row, sel.active.col),
@@ -398,24 +488,13 @@ function ResultsGridView({
       const { row, col } = sel.active;
       const picked = rect ? Array.from({ length: Math.min(rect.r1, rows.length - 1) - rect.r0 + 1 }, (_, i) => rect.r0 + i) : [row];
       if (id === "edit-cell") return openEditor({ row }, col);
-      if (id === "set-null") return canSetNull(editing, row, col) ? editing.stage({ row }, col, null) : undefined;
+      if (id === "set-null") return canSetNull(editing, row, col, json) ? editing.stage({ row }, col, null) : undefined;
       if (id === "insert-row") return editing.insertRow();
       if (id === "duplicate-row") return editing.duplicate(picked);
       if (id === "delete-row") return editing.toggleDelete(picked);
     }
     if (id === "csv" || id === "csv-header") copySelection(id === "csv-header");
   };
-
-  // Load more appends rows to the same array of rows: the selection stays.
-  const shownRef = useRef<QueryResultDto | null>(null);
-  useEffect(() => {
-    const before = shownRef.current;
-    shownRef.current = result;
-    if (isAppend(before, result)) return;
-    setSel(null);
-    setMenuAt(null);
-    dragCleanup.current?.();
-  }, [result]);
 
   useEffect(() => () => dragCleanup.current?.(), []);
 
@@ -426,17 +505,48 @@ function ResultsGridView({
 
   // The open cell editor (↵, F2, double-click), over a loaded row or a new one.
   const [editor, setEditor] = useState<{ target: EditTarget; col: number } | null>(null);
+  // Load more appends rows: the selection and the editor stay. So they do on
+  // what they were on when a json column opens, closes or gets another key, and
+  // when a page sorts in by one. Any other result starts clean. Done while
+  // rendering: a render with the editor's old place would drop what's typed.
+  const orderedBy = JSON.stringify(sort ?? []);
+  const [on, setOn] = useState({ result, cells: json?.cells, orderedBy, moves: 0 });
+  if (on.result !== result) {
+    const row = !isAppend(on.result, result) && json && on.cells && on.orderedBy === orderedBy ? rowsAfter(on.result, result) : null;
+    const col = (c: number) => cellAfter(on.cells!, c, json!.cells);
+    const at = (p: CellPos): CellPos => ({ row: row!(p.row), col: col(p.col) });
+    const gone = (p: CellPos) => p.row < 0 || p.col < 0;
+    let still = isAppend(on.result, result);
+    if (row) {
+      setEditor((cur) => {
+        if (!cur) return cur;
+        const to = { row: "row" in cur.target ? row(cur.target.row) : 0, col: col(cur.col) };
+        return gone(to) ? null : { target: "row" in cur.target ? { row: to.row } : cur.target, col: to.col };
+      });
+      if (sel) {
+        const [active, anchor, focus] = [at(sel.active), at(sel.anchor), at(sel.focus)];
+        const { r0, r1 } = selRect(sel);
+        // A block stays one while its rows are still together.
+        let whole = !gone(anchor) && !gone(focus);
+        for (let r = r0; whole && multi && r <= Math.min(r1, on.result!.rows.length - 1); r++) whole = row(r) - r === active.row - sel.active.row;
+        still = whole && [active, anchor, focus].every((p, i) => p.row === [sel.active, sel.anchor, sel.focus][i]!.row && p.col === [sel.active, sel.anchor, sel.focus][i]!.col);
+        if (!still) setSel(gone(active) ? null : whole ? { ...sel, active, anchor, focus } : single(active));
+      }
+    } else if (!still) {
+      setSel(null);
+      setEditor(null);
+    }
+    setOn({ result, cells: json?.cells, orderedBy, moves: still ? on.moves : on.moves + 1 });
+  }
+  // The cells moved under the pointer: a menu or a drag on them ends.
+  useEffect(() => {
+    setMenuAt(null);
+    dragCleanup.current?.();
+  }, [on.moves]);
   const inserts = editing?.inserts ?? NO_INSERTS;
   const preview = importRows ?? NO_PREVIEW;
   // New rows sit above the loaded ones: the import's preview, then pending inserts.
   const insertsHeight = (preview.length + inserts.length) * ROW_HEIGHT;
-  // A new result closes it; a page appended below (Load more, scrolling) doesn't.
-  const editorResult = useRef<QueryResultDto | null>(null);
-  useEffect(() => {
-    const before = editorResult.current;
-    editorResult.current = result;
-    if (!isAppend(before, result)) setEditor(null);
-  }, [result]);
   useEffect(() => setEditor(null), [editing?.refusal]);
   const openEditor = useCallback(
     (target: EditTarget, col: number) => {
@@ -454,14 +564,15 @@ function ResultsGridView({
         if (target.row >= rows.length || editing.rowState(target.row)?.mark === "delete") return;
         if (editing.refuseRow(target.row)) return;
         // A value core couldn't decode (`<tsvector>`) is never written back.
-        if (!rows.isNull(target.row, col) && rows.text(target.row, col) === `<${columns[col]?.type_name}>`) return;
+        if (!isKey(col) && !rows.isNull(target.row, col) && rows.text(target.row, col) === `<${columns[col]?.type_name}>`) return;
       }
       setQuickLook(false);
       // A new row's cell: the loaded row selected before isn't what ⌫ or ⌘D act on now.
       if ("insert" in target) setSel(null);
       setEditor({ target, col });
     },
-    [editing, rows, columns, hiddenColumns],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [editing, rows, columns, hiddenColumns, json],
   );
   // Which rows ⌘D and ⌫ act on.
   const onSelection = editing?.onSelection;
@@ -491,9 +602,10 @@ function ResultsGridView({
   useEffect(() => {
     if (!onCellSelect) return;
     const col = oneCell ? columns[oneCell.col] : undefined;
-    onCellSelect(
-      oneCell && col ? { row: oneCell.row, column: col.name, values: rows.row(oneCell.row, columns.length) } : null,
-    );
+    if (oneCell && col && opened) {
+      const whole = opened.whole(oneCell.row);
+      onCellSelect({ row: oneCell.row, column: whole.columns[opened.cells[oneCell.col]!.src]!.name, values: whole.row });
+    } else onCellSelect(oneCell && col ? { row: oneCell.row, column: col.name, values: rows.row(oneCell.row, columns.length) } : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onCellSelect, oneCell?.row, oneCell?.col, rows, columns]);
 
@@ -516,18 +628,18 @@ function ResultsGridView({
 
   const [revealing, setRevealing] = useState(false);
   useEffect(() => {
-    if (!result || !pendingReveal.has(result)) return;
+    if (!run || !pendingReveal.has(run)) return;
     setRevealing(true);
     // Cleared once played, so a result cut short (tab switched) plays when next shown.
     const t = window.setTimeout(() => {
-      pendingReveal.delete(result);
+      pendingReveal.delete(run);
       setRevealing(false);
     }, REVEAL_MS);
     return () => {
       window.clearTimeout(t);
       setRevealing(false);
     };
-  }, [result]);
+  }, [run]);
 
   const looks = useMemo<ColumnLooks>(
     () => ({
@@ -765,6 +877,17 @@ function ResultsGridView({
     [rowVirtualizer, colOffsets, widths, gutterWidth, insertsHeight],
   );
 
+  // ⌘K: the json column under the ring opens or closes, else the first one.
+  const jsonSeen = useRef(jsonAsk);
+  useEffect(() => {
+    if (jsonAsk === jsonSeen.current) return;
+    jsonSeen.current = jsonAsk;
+    const at = json && ((selected && [json.cells[selected.col]!].find((c) => c.opens ?? c.within)) ?? json.cells.find((c) => c.opens ?? c.within));
+    if (!at) return void showToast(looks.hidden.some((h, c) => h && looks.json[c]) ? "Hidden while presenting" : "No JSON objects in the loaded rows");
+    json!.toggle((at.opens ?? at.within)!);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jsonAsk]);
+
   // The bar's "3 changed", or ⌘K Next change: the ring steps to the next one.
   const changeSeen = useRef(nextChangeAsk);
   useEffect(() => {
@@ -874,6 +997,7 @@ function ResultsGridView({
     [rowCount, columns.length, cellAt, sel, gutterWidth],
   );
 
+  const isNullHere = (r: number, c: number) => shown.isNull(r, c) && !(isKey(c) && !editing?.rowState(r)?.cells.has(c) && rows.isMissing(r, c));
   const copySelection = useCallback(
     (withHeader: boolean) => {
       if (!result || !rect || !sel) return;
@@ -881,7 +1005,8 @@ function ResultsGridView({
       if (!multi && !withHeader) {
         // One cell copies its value as is, unquoted.
         const { row, col } = sel.active;
-        const nul = shown.isNull(row, col);
+        // A key the document doesn't have shows nothing, and copies as that.
+        const nul = isNullHere(row, col);
         const text = nul ? "NULL" : shown.text(row, col);
         rememberCopy({ text, width: 1, nulls: new Set(nul ? [0] : []) });
         void copyText(text);
@@ -894,7 +1019,7 @@ function ResultsGridView({
           ? `Copied ${nRows.toLocaleString()} ${nRows === 1 ? "row" : "rows"}`
           : `Copied ${(nRows * nCols).toLocaleString()} ${nRows * nCols === 1 ? "cell" : "cells"}`;
       const detail = withHeader ? "TSV with header" : "TSV";
-      const copy = cellsToTsv(result, r0, r1, c0, c1, withHeader, shown.text, shown.isNull);
+      const copy = cellsToTsv(result, r0, r1, c0, c1, withHeader, shown.text, isNullHere);
       rememberCopy(copy);
       navigator.clipboard
         .writeText(copy.text)
@@ -939,7 +1064,8 @@ function ResultsGridView({
   /** ⌘C with Quick Look open, and its Copy JSON: the row as JSON. */
   const copyRowJson = (r: number) => {
     if (r >= rowCount) return;
-    navigator.clipboard.writeText(rowToJson(columns, shown.row(r, columns.length))).then(
+    const whole = opened?.whole(r) ?? { columns, row: shown.row(r, columns.length) };
+    navigator.clipboard.writeText(rowToJson(whole.columns, whole.row)).then(
       () => showToast("Copied row", "JSON"),
       () => showToast("Couldn't copy", undefined, "error"),
     );
@@ -969,7 +1095,7 @@ function ResultsGridView({
         const { row, col } = sel.active;
         e.preventDefault();
         if (editing.refusal) editing.onRefused();
-        else if (canSetNull(editing, row, col)) editing.stage({ row }, col, null);
+        else if (canSetNull(editing, row, col, json)) editing.stage({ row }, col, null);
         return;
       }
       // ⌘D in the grid duplicates the rows under the selection as it is now.
@@ -1045,7 +1171,8 @@ function ResultsGridView({
       // Type-to-filter: a printable key starts a chip on this column.
       if (onTypeKey && e.key.length === 1 && !mod && !e.altKey && !RESERVED_KEYS.has(e.key)) {
         const col = columns[sel.active.col];
-        if (col) {
+        // A json key can't be filtered on the server.
+        if (col && !isKey(sel.active.col)) {
           e.preventDefault();
           onTypeKey(col.name, e.key);
         }
@@ -1112,7 +1239,9 @@ function ResultsGridView({
       revealCell(next);
     } else if (step) {
       let c = col + step;
-      while (c >= 0 && c < columns.length && !editing.editors[c]) c += step;
+      // A json column's keys share one editor: Tab passes them all.
+      const src = json?.cells[col]?.src;
+      while (c >= 0 && c < columns.length && (!editing.editors[c] || (src !== undefined && json?.cells[c]?.src === src))) c += step;
       if (c >= 0 && c < columns.length) setEditor({ target, col: c });
     }
   };
@@ -1136,7 +1265,8 @@ function ResultsGridView({
     const ed = editing.editors[editor.col];
     if (!ed) return null;
     let initial: Value | null = null;
-    if ("row" in editor.target) {
+    if (opened) initial = opened.cell(editor.target, editor.col);
+    else if ("row" in editor.target) {
       const r = editor.target.row;
       const staged = editing.rowState(r)?.cells.get(editor.col);
       initial = staged ? staged.value : rows.isNull(r, editor.col) ? null : rows.get(r, editor.col);
@@ -1146,10 +1276,10 @@ function ResultsGridView({
     }
     return (
       <CellEditor
-        key={`${JSON.stringify(editor.target)}:${editor.col}`}
+        key={`${"row" in editor.target ? rows.sourceRow(editor.target.row) : `new ${editor.target.insert}`}:${idOf(editor.col) ?? editor.col}`}
         editor={ed}
         initial={initial}
-        style={{ left: colOffsets[editor.col], top, width: Math.max(widths[editor.col] ?? COL_DEFAULT, 120) }}
+        style={{ left: colOffsets[editor.col], top, width: Math.max(widths[editor.col] ?? COL_DEFAULT, isKey(editor.col) ? JSON_EDITOR_MIN_WIDTH : 120) }}
         onStage={stageEdit}
         onKeep={keepEdit}
         onCancel={closeEditor}
@@ -1177,9 +1307,12 @@ function ResultsGridView({
   const qlRow = useMemo(
     () =>
       quickLook && selected && selected.row < rowCount
-        ? shown.row(selected.row, columns.length).map((v, c) => (looks.hidden[c] ? HIDDEN_VALUE : v))
+        ? opened
+          ? opened.whole(selected.row).row.map((v, c) => (hiddenColumns?.has(opened.whole(selected.row).columns[c]!.name) ? HIDDEN_VALUE : v))
+          : shown.row(selected.row, columns.length).map((v, c) => (looks.hidden[c] ? HIDDEN_VALUE : v))
         : undefined,
-    [quickLook, selected, shown, rowCount, columns.length, looks],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [quickLook, selected, shown, rowCount, columns.length, looks, opened],
   );
 
   // Quick Look goes up to the inspector; its buttons act here.
@@ -1197,14 +1330,16 @@ function ResultsGridView({
     if (!report) return;
     if (!qlRow || !selected) return report(null);
     const r = selected.row;
+    const whole = opened?.whole(r);
+    const wholeWas = whole?.was && new Map([...whole.was].filter(([c]) => !hiddenColumns?.has(whole.columns[c]!.name)));
     report({
-      columns,
+      columns: whole?.columns ?? columns,
       row: qlRow,
       rowIndex: r,
       rowCount,
-      column: columns[selected.col]?.name,
-      edit: editing?.rowState(r),
-      was: moved ? shownChanges(moved, rows.sourceRow(r), looks.hidden) : undefined,
+      column: whole ? whole.columns[opened!.cells[selected.col]!.src]!.name : columns[selected.col]?.name,
+      edit: whole ? whole.edit : editing?.rowState(r),
+      was: whole ? wholeWas : moved ? shownChanges(moved, rows.sourceRow(r), looks.hidden) : undefined,
       prev: () => qlMove.current(-1),
       next: () => qlMove.current(1),
       close: () => {
@@ -1217,7 +1352,7 @@ function ResultsGridView({
         : undefined,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qlRow, selected?.row, selected?.col, rowCount, columns, editing, moved]);
+  }, [qlRow, selected?.row, selected?.col, rowCount, columns, editing, moved, opened]);
   useEffect(() => () => onQuickLookRef.current?.(null), []);
 
   if (result?.cancelled) {
@@ -1291,20 +1426,27 @@ function ResultsGridView({
           name="header"
           label="Column"
           items={headerMenuRows({
-            column: headerMenu?.column,
+            column: isKey(menuCol) ? headerMenu?.id : headerMenu?.column,
             sortable: !!onSort,
-            hideable: !!onHideColumn,
-            sort,
-            filterable: !!onFilterColumn,
-            structure: !!onStructure,
-            marked: onMarkColumn ? !!headerMenu && !!markedColumns?.has(headerMenu.column) : undefined,
+            hideable: !!onHideColumn && !isKey(menuCol),
+            sort: isKey(menuCol) ? json!.sort : sort,
+            filterable: !!onFilterColumn && !isKey(menuCol),
+            structure: !!onStructure && !isKey(menuCol),
+            json: [
+              ...(menuCell?.opens ? [{ id: `json ${menuCell.opens}`, label: "Open as columns" }] : []),
+              ...(menuCell?.within ? [{ id: `json ${menuCell.within}`, label: `Close ${labelOf(menuCell.within)}` }] : []),
+            ],
+            marked: onMarkColumn && !isKey(menuCol) ? !!headerMenu && !!markedColumns?.has(headerMenu.column) : undefined,
           })}
           onPick={(id) => {
             const column = headerMenu?.column;
             if (column === undefined) return;
-            if (id === "asc" || id === "desc") onSortColumn?.(column, id === "desc");
-            else if (id === "clear") onSortColumn?.(column, null);
-            else if (id === "secondary") onSort?.(column, true);
+            const sortColumn = isKey(menuCol) ? json!.onSortColumn : onSortColumn;
+            const by = isKey(menuCol) ? headerMenu!.id! : column;
+            if (id === "asc" || id === "desc") sortColumn?.(by, id === "desc");
+            else if (id === "clear") sortColumn?.(by, null);
+            else if (id === "secondary") (isKey(menuCol) ? json!.onSort : onSort)?.(by, true);
+            else if (id.startsWith("json ")) json?.toggle(id.slice(5));
             else if (id === "hide") onHideColumn?.(column);
             else if (id === "copy-name") void copyText(column);
             else if (id === "filter") onFilterColumn?.(column);
@@ -1354,11 +1496,14 @@ function ResultsGridView({
             {colPad > 0 && <span className="rg-colpad" aria-hidden style={{ width: colPad }} />}
             {columns.slice(c0, c1 + 1).map((col, j) => {
               const i = c0 + j;
-              const rank = sort ? sort.findIndex((k) => k.column === col.name) : -1;
+              const rank = sort ? sort.findIndex((k) => k.column === (byKey ? idOf(i) : col.name)) : -1;
               const key = rank >= 0 ? sort![rank] : undefined;
+              const cell = json?.cells[i];
+              const isKeyCol = isKeyCell(cell);
+              const sortBy = isKeyCol ? onSort && json!.onSort : onSort;
               const shiftClick = isMacPlatform() ? "⇧-click" : "Shift-click";
               const hint =
-                sortMode === "client"
+                sortMode === "client" || isKeyCol
                   ? `click sorts the loaded rows · ${shiftClick} adds a secondary sort`
                   : `Click sorts by this column · ${shiftClick} adds a secondary sort`;
               return (
@@ -1368,7 +1513,7 @@ function ResultsGridView({
                   onSort ? " rg-sortable" : ""
                 }${
                   selected?.col === i ? " rg-col-active" : ""
-                }${multi && rect && i >= rect.c0 && i <= rect.c1 ? " rg-col-sel" : ""}`}
+                }${multi && rect && i >= rect.c0 && i <= rect.c1 ? " rg-col-sel" : ""}${isKeyCol ? " rg-json-key" : ""}${isKeyCol && cell!.path.length > (cell!.rest ? 0 : 1) ? " rg-json-inner" : ""}`}
                 data-header={col.name}
                 role="columnheader"
                 aria-colindex={i + 2}
@@ -1393,13 +1538,20 @@ function ResultsGridView({
                   // ⇧-click adds a sort key; it must not select the page's text.
                   if (e.shiftKey) e.preventDefault();
                 }}
-                onClick={onSort ? (e) => onSort(col.name, e.shiftKey) : undefined}
+                onClick={sortBy ? (e) => sortBy(isKeyCol ? idOf(i)! : col.name, e.shiftKey) : undefined}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  setHeaderMenu({ x: e.clientX, y: e.clientY, column: col.name });
+                  setHeaderMenu({ x: e.clientX, y: e.clientY, column: col.name, id: idOf(i) });
                 }}
               >
+                {isKeyCol && (
+                  <span className="rg-json-heads">
+                    {cell!.heads.map((h) => (
+                      <JsonToggle key={h.id} label={h.label} open onToggle={() => json!.toggle(h.id)} />
+                    ))}
+                  </span>
+                )}
                 <span className="rg-header-name">
                   {keyColumns?.pk.has(col.name) && (
                     <KeyIcon size={11} data-testid="rg-key-pk" className="rg-key-pk" />
@@ -1412,8 +1564,9 @@ function ResultsGridView({
                       <EyeOffIcon size={11} />
                     </span>
                   )}
-                  <span className="rg-header-label">{col.name}</span>
-                  <span className="rg-header-type">{col.type_name}</span>
+                  <span className="rg-header-label">{isKeyCol ? cell!.label : col.name}</span>
+                  {!isKeyCol && <span className="rg-header-type">{col.type_name}</span>}
+                  {cell?.opens && <JsonToggle label={cell.label} onToggle={() => json!.toggle(cell.opens!)} />}
                   {key && (
                     <span
                       data-testid="rg-sort"
@@ -1428,7 +1581,7 @@ function ResultsGridView({
                     </span>
                   )}
                 </span>
-                <ProfileBar
+                {!isKeyCol && <ProfileBar
                   profile={profiles[i]}
                   onSeg={
                     onFilter
@@ -1444,7 +1597,7 @@ function ResultsGridView({
                         }
                       : undefined
                   }
-                />
+                />}
                 <span
                   data-testid="col-resize-handle"
                   className="col-resize-handle"
@@ -1628,5 +1781,34 @@ function ResultsGridView({
         </div>
       </div>
     </>
+  );
+}
+
+/** Opens a json column's keys as columns (› after its name), or closes them (⌄ before the object's). */
+function JsonToggle({ label, open, onToggle }: { label: string; open?: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      className="rg-json-toggle"
+      data-json-toggle={label}
+      aria-expanded={!!open}
+      aria-label={open ? `Close ${label}` : `Open ${label} as columns`}
+      title={open ? `Close ${label}` : `Open ${label} as columns`}
+      // The header under it sorts.
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+    >
+      {open ? (
+        <>
+          <ChevronDownIcon size={11} />
+          {label}
+        </>
+      ) : (
+        <ChevronRightIcon size={11} />
+      )}
+    </button>
   );
 }

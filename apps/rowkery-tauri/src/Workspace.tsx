@@ -3519,6 +3519,8 @@ export function Workspace({
   );
   /** Bumped to step the grid to the next change. */
   const [nextChangeAsk, setNextChangeAsk] = useState(0);
+  /** Bumped to open or close a json column in the grid. */
+  const [jsonAsk, setJsonAsk] = useState(0);
   const movedSteps = !!moved && !!movedText && (moved.added.size > 0 || moved.changed.size > 0);
   const movedTitle = `Since the last run${moved?.gone ? " · gone: no longer in the result" : ""}`;
   const movedCount =
@@ -4096,6 +4098,7 @@ export function Workspace({
       presenting,
       cellFollowable: !!keyCell && isTableTab && resultsView === "data",
       changesMarked: movedSteps,
+      jsonColumns: !!result?.columns.some((c) => /^jsonb?$/i.test(c.type_name)),
       rowsEditable: rowEdits.rowsEditable,
       cellEditable: rowEdits.cellEditable,
       cellNullable: rowEdits.cellNullable,
@@ -4356,6 +4359,7 @@ export function Workspace({
     if (id === "history-back") return goHistoryBy(-1);
     if (id === "history-forward") return goHistoryBy(1);
     if (id === "quick-look") return setQuickLookAsk((n) => n + 1);
+    if (id === "json-columns") return setJsonAsk((n) => n + 1);
     if (id === "next-change") return setNextChangeAsk((n) => n + 1);
     if (id === "window-controls") return void toggleNativeDecorations();
     if (id === "hide-tips") {
@@ -5257,6 +5261,8 @@ export function Workspace({
                     hiddenColumns={hiddenSet}
                     moved={moved}
                     nextChangeAsk={nextChangeAsk}
+                    tabKey={String(activeTabId)}
+                    jsonAsk={jsonAsk}
                     onMarkColumn={markTable ? markColumn : undefined}
                     tableName={resultTable?.name}
                     quickLookLinks={quickLookLinks}
