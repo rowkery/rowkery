@@ -380,6 +380,30 @@
   color: var(--dim);
 }
 
+/* The same SQL ran again (rerun.ts): a changed cell is washed, its old value
+   struck through beside the new one where it fits; a row that wasn't there is
+   washed green. They stay until the next run. */
+.rg-cell.rg-cell-moved {
+  background: var(--accbg);
+}
+
+.rg-was {
+  margin-left: 9px;
+  color: var(--mute);
+}
+
+.rg-num .rg-was {
+  margin: 0 9px 0 0;
+}
+
+.rg-row.rg-row-new {
+  --rg-tint: var(--okbg);
+}
+
+.rg-row.rg-row-new .rg-gutter {
+  color: var(--ok);
+}
+
 /* Cells in a selected block (drag, ⇧-click, ⌘A). The rule stays visible. */
 /* Find in results (⌘F on a query tab): every match washed, the current one brighter. */
 .rg-cell.rg-find {

@@ -301,6 +301,16 @@ export class ResultRows {
     return r;
   }
 
+  /** The rows a client sort reads, or these. */
+  get source(): ResultRows {
+    return this.base ?? this;
+  }
+
+  /** Where row `r` is in `source`. */
+  sourceRow(r: number): number {
+    return this.order ? (this.order[r] ?? -1) : r;
+  }
+
   /** Rows already decoded into tagged values (tests, JSON frames, proofs). */
   static fromValues(rows: Value[][]): ResultRows {
     const r = new ResultRows();

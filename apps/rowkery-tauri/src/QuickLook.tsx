@@ -11,6 +11,7 @@ import type { Column, QueryResultDto, Value } from "./types";
 import { safeFormatCell } from "./types";
 import { jsonShownText } from "./editBuffer";
 import { clipText } from "./gridLayout";
+import { oldText } from "./rerun";
 import { Keys } from "./Keys";
 
 /** Reads the row a foreign key points at, as a short label (`Kiosk Bangsar · KL`). */
@@ -64,6 +65,8 @@ interface Props {
   column?: string;
   /** The row's staged state: edited values read in the accent, a delete mark strikes them. */
   edit?: RowEditState;
+  /** Changed since the last run, by column index: the old text, null for NULL. */
+  was?: ReadonlyMap<number, string | null>;
   /** ↑ / ↓ in the head: the grid's ring moves, and Quick Look with it. */
   onPrev?: () => void;
   onNext?: () => void;
@@ -134,6 +137,7 @@ export function QuickLook({
   links,
   column,
   edit,
+  was,
   onPrev,
   onNext,
   onClose,
@@ -341,6 +345,11 @@ export function QuickLook({
                   <span className="ql-value">
                     {nul ? "NULL" : text === "" ? "—" : clipText(json ? jsonShownText(text) : text, QL_SHOWN_CHARS)}
                   </span>
+                  {was?.has(i) && !staged && (
+                    <span className="ql-was" data-was={c.name}>
+                      was <s>{clipText(oldText(was.get(i)!), QL_SHOWN_CHARS)}</s>
+                    </span>
+                  )}
                   {(label !== undefined || target) && (
                     <span className="ql-follow-line">
                       {target && label !== null && (

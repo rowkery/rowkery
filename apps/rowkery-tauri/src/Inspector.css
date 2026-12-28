@@ -373,6 +373,13 @@
   color: var(--dim);
 }
 
+/* A value that changed since the same SQL last ran: the old one under it. */
+.ql-was {
+  display: block;
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
 .ql-follow-line {
   display: inline-flex;
   flex-wrap: wrap;

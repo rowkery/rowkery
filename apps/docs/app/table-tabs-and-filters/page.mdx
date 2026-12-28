@@ -68,6 +68,12 @@ While the query runs, the line reads **Running** with the time and a **Cancel** 
 
 The number after ≈ is the database's own estimate, shown only when there's no filter (with a filter it reads ≈?). Click it, or press <kbd>#</kbd> in the grid, to count exactly. The line reads **Counting…** with a **Cancel** button, then shows the exact total. Refresh drops an exact count, since the rows may have changed.
 
+### What moved since the last refresh
+
+Refresh a table tab, with ↻ or <kbd>⌘R</kbd>, and the grid marks the cells that changed and the rows that are new, with a count such as **3 changed · 1 new** before the row count. Click the count to go to the next change. Pages you load after a refresh are compared too, with the rows you had loaded before it.
+
+Changing a sort, a filter or the page size marks nothing, and neither does the refresh after your own commit. A table without a primary key has nothing to match rows by, so it's never marked. [Run it again, see what moved](/query-tabs/#run-it-again-see-what-moved) explains the marks.
+
 ### Totals for a selection
 
 Select two or more cells in a table tab and the WHERE line shows how many you selected with their sum and average, such as **6 cells · sum 727.85 · avg 121.31**. See [Exporting and copying](/exporting-and-copying/#selecting-cells).
