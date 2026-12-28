@@ -103,11 +103,13 @@ Presenting applies to every window at once and stays on after a restart, so a re
 - **Marked columns** show as six dots, in the grid, in Quick Look and in a proposed change's dry run. A hidden cell has no tooltip, its column has no profile bar, find skips it, and a selected block that includes it shows no sum or average.
 - **The host and user** under the database's name in the schema column. ⌘K, the connection switcher (<kbd>⇧⌘O</kbd>) and Connect to start show only the database name, or the file name for SQLite.
 
+A linked row is named without its hidden columns. If `customers.email` is sensitive, Quick Look on an order shows "Aisha Rahman" beside the customer's key instead of "Aisha Rahman · aisha@example.com", and the list you pick a foreign key from does the same and doesn't search the hidden columns.
+
 Editing a hidden cell is blocked, with the toast "Hidden while presenting". Turn Presenting off to edit it.
 
 ### What still works
 
-**Copy** still copies the real value. Presenting hides what's on screen; the data itself is unchanged, and what agents get doesn't depend on it.
+**Copy** still copies the real value, and the note that says so shows dots. Presenting hides what's on screen; the data itself is unchanged, and what agents get doesn't depend on it.
 
 ### The limit in query tabs
 

@@ -40,10 +40,12 @@ export function usePresenting(): boolean {
  * matches `schema.table.column` exactly; any other result has no origin per
  * column, so a column is hidden when its name is marked anywhere in the
  * database (a rename with AS shows; that's the cost of not parsing SQL).
+ * `anyCase`: the table's name comes from a foreign key, not the catalog.
  */
 export function markedNames(
   marks: readonly string[],
   table: { schema: string; name: string } | null,
+  anyCase = false,
 ): Set<string> {
   const out = new Set<string>();
   for (const m of marks) {
@@ -52,7 +54,9 @@ export function markedNames(
     const last = m.lastIndexOf(".");
     if (first <= 0 || last <= first + 1 || last === m.length - 1) continue;
     const column = m.slice(last + 1);
-    if (!table || (m.slice(0, first) === table.schema && m.slice(first + 1, last) === table.name)) out.add(column);
+    const at = m.slice(0, last);
+    const want = table && `${table.schema}.${table.name}`;
+    if (want === null || at === want || (anyCase && at.toLowerCase() === want.toLowerCase())) out.add(column);
   }
   return out;
 }

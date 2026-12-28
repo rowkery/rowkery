@@ -59,6 +59,8 @@ interface Options {
   table: TableNode | undefined;
   /** Another table of the catalog (the foreign key picker's). */
   findTable: (schema: string, table: string) => TableNode | undefined;
+  /** Another table's sensitive columns while presenting: the picker neither shows nor searches them. */
+  hiddenIn: (schema: string, table: string) => ReadonlySet<string> | null;
   engine: EngineKind;
   safeMode: SafeMode;
   enums: EnumNode[];
@@ -271,9 +273,12 @@ export function useRowEdits(o: Options) {
     const { windowId, findTable, engine: eng, tab: t } = optsRef.current;
     const fk = editors[col]?.fk;
     if (!fk || !t) return [];
+    const hidden = o.hiddenIn(fk.schema, fk.table);
+    // The key itself is hidden: a list of it has nothing to show.
+    if (hidden?.has(fk.column)) return [];
     const ref = findTable(fk.schema, fk.table);
     const quote = (n: string) => (eng === "mysql" ? `\`${n.replace(/`/g, "``")}\`` : `"${n.replace(/"/g, '""')}"`);
-    const searched = [fk.column, ...(ref?.columns ?? []).filter((c) => /char|text|clob/i.test(c.type_name)).map((c) => c.name)]
+    const searched = [fk.column, ...(ref?.columns ?? []).filter((c) => /char|text|clob/i.test(c.type_name) && !hidden?.has(c.name)).map((c) => c.name)]
       .filter((c, i, all) => all.indexOf(c) === i)
       .slice(0, 4);
     const q = query.trim();
@@ -296,11 +301,11 @@ export function useRowEdits(o: Options) {
     const out: KeyChoice[] = [];
     for (let r = 0; r < res.rows.length; r++) {
       const row = res.rows.row(r, res.columns.length);
-      const label = followLabel({ columns: res.columns, row }, fk.column);
+      const label = followLabel({ columns: res.columns, row }, fk.column, hidden);
       out.push({ value: row[at], label: label ? `${res.rows.text(r, at)} · ${label}` : res.rows.text(r, at) });
     }
     return out;
-  }, [editors]);
+  }, [editors, o.hiddenIn]);
 
   // Bumps with every new buffer: rows redraw their marks.
   const versions = useRef<{ buffer: EditBuffer | null; n: number }>({ buffer: null, n: 0 });

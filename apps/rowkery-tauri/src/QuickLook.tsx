@@ -13,7 +13,7 @@ import { jsonShownText } from "./editBuffer";
 import { clipText } from "./gridLayout";
 import { Keys } from "./Keys";
 
-/** Reads the row a foreign key points at, as a short label (`Kiosk Bangsar · KL`). */
+/** Reads the row a foreign key points at, as a short label (`Kiosk Bangsar · KL`); "" when nothing names it, null when there's no such row. */
 export type FollowKey = (column: string, value: Value) => Promise<string | null>;
 
 /** Where a key leads: rows of `schema.table` whose `column` holds the value. */
@@ -36,7 +36,7 @@ export interface QuickLookLinks {
   incoming: IncomingRef[];
   /**
    * A label already fetched (speculatively, when the row was selected): a
-   * string, null when no row matched, undefined when not fetched yet. Read
+   * string ("" when nothing names the row), null when no row matched, undefined when not fetched yet. Read
    * during render, so Space opens with the labels in place.
    */
   peek: (column: string, value: Value) => string | null | undefined;
@@ -359,8 +359,8 @@ export function QuickLook({
                       <span
                         className={`ql-follow${label === null ? " ql-missing" : ""}`}
                         data-follow={label ? c.name : undefined}
-                        data-follow-state={label ? "label" : label === null ? "missing" : "loading"}
-                        title={label ?? undefined}
+                        data-follow-state={label === undefined ? "loading" : label === null ? "missing" : "label"}
+                        title={label || undefined}
                       >
                         {label ?? (label === null && target ? `no matching ${target.table} row` : "")}
                       </span>
@@ -496,12 +496,16 @@ export function rowLabel(res: QueryResultDto, keyColumn: string): string | null 
   return followLabel({ columns: res.columns, row: res.rows.row(0, res.columns.length) }, keyColumn);
 }
 
-/** `rowLabel` for a row `follow_keys` found. */
-export function followLabel(found: { columns: Column[]; row: unknown[] }, keyColumn: string): string | null {
+/** `rowLabel` for a row `follow_keys` found. `hidden`: the row's own sensitive columns, left out while presenting. */
+export function followLabel(
+  found: { columns: Column[]; row: unknown[] },
+  keyColumn: string,
+  hidden?: ReadonlySet<string> | null,
+): string | null {
   const { columns, row } = found;
   const texts = columns
     .map((c, i) => ({ c, v: row[i] as Record<string, unknown> }))
-    .filter(({ c, v }) => c.name !== keyColumn && v && "Text" in v && String(v.Text).trim() !== "")
+    .filter(({ c, v }) => c.name !== keyColumn && !hidden?.has(c.name) && v && "Text" in v && String(v.Text).trim() !== "")
     .filter(({ c }) => !/^(uuid|json|jsonb|timestamp|date|time)/i.test(c.type_name));
   const named = texts.filter(({ c }) => LABEL_COLUMN.test(c.name) || /_name$/i.test(c.name));
   const picked = (named.length ? named : texts).slice(0, 2);

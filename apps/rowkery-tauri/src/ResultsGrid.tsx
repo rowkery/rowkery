@@ -186,10 +186,10 @@ function isSetNull(e: { code: string; metaKey: boolean; ctrlKey: boolean; altKey
   return !!chord && eventMatches(e, chord, isMacPlatform());
 }
 
-async function copyText(text: string) {
+async function copyText(text: string, hidden = false) {
   try {
     await navigator.clipboard.writeText(text);
-    showToast("Copied", toastPreview(text) || "empty");
+    showToast("Copied", hidden ? HIDDEN_TEXT : toastPreview(text) || "empty");
   } catch {
     // Clipboard can be unavailable (permissions, headless proof runs).
     showToast("Couldn't copy", undefined, "error");
@@ -822,7 +822,7 @@ function ResultsGridView({
         const nul = shown.isNull(row, col);
         const text = nul ? "NULL" : shown.text(row, col);
         rememberCopy({ text, width: 1, nulls: new Set(nul ? [0] : []) });
-        void copyText(text);
+        void copyText(text, looks.hidden[col]);
         return;
       }
       const nRows = r1 - r0 + 1;
@@ -842,7 +842,7 @@ function ResultsGridView({
           () => showToast("Couldn't copy", undefined, "error"),
         );
     },
-    [result, rect, sel, multi, shown, columns.length],
+    [result, rect, sel, multi, shown, columns.length, looks],
   );
 
   /** Right-click inside the selection keeps it; elsewhere it selects that cell (or row) first. */
