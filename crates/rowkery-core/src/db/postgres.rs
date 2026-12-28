@@ -33,6 +33,7 @@ use super::{Column, DriverError, RowBatch, Value, BATCH_BYTES};
 
 mod activity;
 mod health;
+mod recorder;
 mod text_types;
 mod zone;
 pub use activity::{
@@ -40,6 +41,7 @@ pub use activity::{
     HeldLock, ServerSession, StopKind,
 };
 pub use health::{session_health, session_health_within};
+pub use recorder::{Recorder, COUNTERS_LAG};
 
 const BATCH_SIZE: usize = 200;
 
