@@ -24,6 +24,8 @@ pub struct RecordingReport {
     /// Tables with rows below, or with something to say.
     pub tables: Vec<RecordedTable>,
     pub moments: Vec<Moment>,
+    /// The list reached its limits: what was written later is only counted.
+    pub full: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -203,6 +205,7 @@ pub(crate) fn report(mut tables: Vec<RecordedTable>, mut changes: Vec<Timed>) ->
             text <= TOTAL_TEXT
         })
         .count();
+    let full = listed < changes.len();
     for over in changes.drain(listed..) {
         tables[over.change.table].more += 1;
     }
@@ -218,7 +221,11 @@ pub(crate) fn report(mut tables: Vec<RecordedTable>, mut changes: Vec<Timed>) ->
         }
         last = at_ms;
     }
-    RecordingReport { tables, moments }
+    RecordingReport {
+        tables,
+        moments,
+        full,
+    }
 }
 
 #[cfg(test)]
@@ -338,5 +345,6 @@ mod tests {
         let listed: usize = report.moments.iter().map(|m| m.changes.len()).sum();
         assert_eq!(listed, TOTAL_TEXT / (4 * VALUE_CHARS));
         assert_eq!(report.tables[0].more, (TOTAL_ROWS - listed) as u64);
+        assert!(report.full);
     }
 }
