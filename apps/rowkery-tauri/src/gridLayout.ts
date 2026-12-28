@@ -1,6 +1,7 @@
 import type { Column } from "./types";
 import type { ResultRows } from "./resultStore";
 import type { KeyColumns } from "./gridTypes";
+import { ID_MAX_CHARS, isIdText } from "./cellTone";
 
 /** Paper rows (2026-10-10): 30 px, ruled. */
 export const ROW_HEIGHT = 30;
@@ -27,7 +28,7 @@ const COL_OVERSCAN = 2;
 export const CELL_SHOWN_CHARS = 2000;
 export const CELL_TITLE_CHARS = 300;
 /** Past `COL_MAX_AUTO_WIDTH` at any advance: no more of a value is measured. */
-const WIDTH_MEASURED_CHARS = 120;
+const WIDTH_MEASURED_CHARS = ID_MAX_CHARS;
 
 /** The first `max` characters and an ellipsis, never splitting a surrogate pair. */
 export function clipText(text: string, max: number): string {
@@ -103,12 +104,18 @@ export function initialWidths(
     const w = saved?.[c.name];
     if (w && w >= COL_MIN_WIDTH) return w;
     let text = 0;
+    // A column of long IDs is as wide as they are.
+    let ids = false;
+    let words = false;
     for (let r = 0; r < sample; r++) {
       if (rows.isNull(r, ci)) {
         text = Math.max(text, 4 * charPx);
         continue;
       }
-      const width = cellTextWidth(clipText(rows.text(r, ci), WIDTH_MEASURED_CHARS));
+      const value = rows.text(r, ci);
+      if (isIdText(value)) ids = true;
+      else words = true;
+      const width = cellTextWidth(clipText(value, WIDTH_MEASURED_CHARS));
       if (width > text) text = width;
     }
     const icon = keys && (keys.pk.has(c.name) || keys.fk.has(c.name)) ? KEY_ICON_PX : 0;
@@ -117,7 +124,7 @@ export function initialWidths(
       (measureText(c.name, "name") ?? c.name.length * HEADER_CHAR_PX) + 5 + (measureText(c.type_name, "type") ?? c.type_name.length * TYPE_CHAR_PX);
     // +1: subpixel advances round up in layout, and 1px short is an ellipsis.
     const fit = Math.ceil(Math.max(text, header) + CELL_PADDING_PX + icon + 1);
-    return Math.min(COL_MAX_AUTO_WIDTH, Math.max(COL_MIN_WIDTH, fit));
+    return Math.min(ids && !words ? Infinity : COL_MAX_AUTO_WIDTH, Math.max(COL_MIN_WIDTH, fit));
   });
 }
 

@@ -33,6 +33,7 @@ import { nextMark, shownChanges, type RerunMarks } from "./rerun";
 import type { SortKey } from "./tableSort";
 import { ProfileBar } from "./GridProfileBar";
 import { Row, type ColumnLooks } from "./GridRow";
+import { isIdText, sharedStart } from "./cellTone";
 import { COL_DEFAULT, COL_MIN_WIDTH, ROW_HEIGHT, WIDTH_SAMPLE_ROWS, columnWindow, initialWidths } from "./gridLayout";
 import { selRect, single, type CellPos, type Selection } from "./gridSelection";
 import type { EditTarget, GridEditing, GridFilterOp, KeyColumns, QuickLookView } from "./gridTypes";
@@ -536,6 +537,22 @@ function ResultsGridView({
     [columns, hiddenColumns],
   );
   const numericCols = looks.numeric;
+  /** Columns whose first rows are all long IDs (cellTone.ts). */
+  const sampled = Math.min(rowCount, WIDTH_SAMPLE_ROWS);
+  const idCols = useMemo(
+    () =>
+      columns.map((_, c) => {
+        if (looks.numeric[c] || looks.json[c] || looks.timestamp[c] || looks.hidden[c]) return false;
+        let any = false;
+        for (let r = 0; r < sampled; r++) {
+          if (rows.isNull(r, c)) continue;
+          if (!isIdText(rows.text(r, c))) return false;
+          any = true;
+        }
+        return any;
+      }),
+    [columns, rows, sampled, looks],
+  );
 
   // Core profiled the first 5,000 rows once (`profile.rs`); they arrive with
   // the frame that completed the sample. Nothing here scans rows.
@@ -655,6 +672,24 @@ function ResultsGridView({
   // result starts at the top instead, before it can count as scrolled down.
   const virtualRows = rowVirtualizer.getVirtualItems();
   const slots = virtualRows.length + (virtualRows.length % 2);
+  // The start every ID in view shares. The same array until one changes, so rows redraw only then.
+  const sharedKey = idCols
+    .map((id, c) =>
+      id && c >= c0 && c <= c1 ? sharedStart(virtualRows.filter((v) => !rows.isNull(v.index, c)).map((v) => rows.text(v.index, c))) : 0,
+    )
+    .join();
+  const shared = useMemo(() => sharedKey.split(",").map(Number), [sharedKey]);
+  // One loaded value under the ring: the rest of its column is read against it.
+  const litBy =
+    oneCell && !looks.hidden[oneCell.col] && !rows.isNull(oneCell.row, oneCell.col) && !editing?.rowState(oneCell.row)?.cells.has(oneCell.col)
+      ? oneCell
+      : null;
+  const againstText = litBy && idCols[litBy.col] ? rows.text(litBy.row, litBy.col) : null;
+  const against = useMemo(
+    () => (litBy && againstText !== null ? { col: litBy.col, text: againstText } : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [litBy?.col, againstText],
+  );
   const lastShown = virtualRows.length ? virtualRows[virtualRows.length - 1].index : -1;
   // VoiceOver follows the ring through aria-activedescendant (focus stays on
   // the grid); only a rendered cell can be pointed at.
@@ -1571,6 +1606,10 @@ function ResultsGridView({
                   looked={!!qlRow && selected?.row === r}
                   was={moved?.changed.get(rows.sourceRow(r))}
                   fresh={moved?.added.has(rows.sourceRow(r))}
+                  ids={idCols}
+                  shared={shared}
+                  litCol={litBy && rows.sameCell(r, litBy.col, rows, litBy.row) ? litBy.col : -1}
+                  against={against}
                 />
               );
             })}
