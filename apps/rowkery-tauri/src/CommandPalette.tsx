@@ -142,12 +142,18 @@ function PaletteBody({
   const id = findId && !scope && !connect ? idIn(raw) : null;
   const needle = query.toLowerCase();
   const named = sections.some((s) => s.group !== "queries" && s.hits.some((h) => h.item.hay.includes(needle)));
-  const asked = pasted || !named ? id : null;
+  // Pasted text is asked all the same, unless it's a whole name.
+  const isName = (label: string) => label === needle || label.endsWith(`.${needle}`);
+  const wholeName = named && sections.some((s) => s.group !== "queries" && s.hits.some((h) => isName(h.item.hay)));
+  const asked = (pasted && !wholeName) || !named ? id : null;
   const [answered, setAnswered] = useState<{ id: string; answer: IdAnswer } | null>(null);
   const answer = asked !== null && answered?.id === asked ? answered.answer : null;
   const looking = asked !== null && !answer;
-  /** ↵ pressed on a pasted ID before its row was found: opens it when it is. */
+  /** ↵ pressed on a pasted ID before its row was found: opens it when it is, or else the name that matched. */
   const enterWaits = useRef(false);
+  useEffect(() => {
+    enterWaits.current = false;
+  }, [cursor]);
   useEffect(() => {
     enterWaits.current = false;
     setAnswered(null);
@@ -156,10 +162,12 @@ function PaletteBody({
     const timer = window.setTimeout(
       () =>
         void findId(asked).then((found) => {
-          if (!current) return;
-          if (enterWaits.current && found.items.length) {
+          // Closing: its exit is still playing.
+          if (!current || inputRef.current?.closest("[data-closing]")) return;
+          const first = found.items[0] ?? (named ? flat[0]?.item : undefined);
+          if (enterWaits.current && first) {
             onClose();
-            return onPick(found.items[0], "open");
+            return onPick(first, "open");
           }
           enterWaits.current = false;
           setAnswered({ id: asked, answer: found });
@@ -342,7 +350,7 @@ function PaletteBody({
               </button>
             );
           })}
-          {answer?.note && (
+          {answer?.note && !named && (
             <div className="cp-empty" role="status" data-testid="cp-id-note">
               {answer.note}
             </div>

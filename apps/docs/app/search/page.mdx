@@ -130,7 +130,9 @@ When more than one row has the ID, the open table's row comes first, then a row 
 
 **What it doesn't find.** Only whole IDs, only in columns with a unique index of their own (a primary key counts, one half of a two-column key doesn't), and not UUIDs stored as `binary(16)` in MySQL. Upper and lower case count, unless the column ignores them. If nothing matches, ⌘K says how many tables it checked and how many it couldn't read.
 
-**What it costs the database.** Each column is one index lookup, so the number of rows hardly matters; 50 columns go in one statement. The lookups run read-only, on a session apart from your tabs, and stop after a few seconds. Searching for a table or a command sends nothing. The first ID you paste also reads which columns have a unique index, and refreshing the schema (<kbd>⌘R</kbd>) reads that again.
+**What it costs the database.** Each column is one index lookup, so the number of rows hardly matters; 50 columns go in one statement. The lookups run read-only, on a session apart from your tabs, and stop after about five seconds. Searching for a table or a command by name sends nothing. The first ID you paste also reads which columns have a unique index, and refreshing the schema (<kbd>⌘R</kbd>) reads that again.
+
+**What is sent.** The ID itself goes to the database in the lookup, and a server that logs its statements logs it. URLs, file paths and well-known key formats (GitHub, Stripe, AWS and the like) are never looked up, but Rowkery can't tell every secret from an ID, so don't paste a password here.
 
 While [Presenting](/sensitive-columns-and-presenting/), sensitive columns stay out of the line.
 

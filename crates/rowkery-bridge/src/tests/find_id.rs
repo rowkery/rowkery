@@ -31,7 +31,11 @@ fn sqlite_finds_a_pasted_id_by_its_unique_columns() {
          CREATE UNIQUE INDEX lines_sku ON lines (sku) WHERE a > 5;
          INSERT INTO orders VALUES (5716, 'ord_8fK2x9', 'gift'), (7, '5716', NULL);
          INSERT INTO people VALUES ('7c9e6679-7425-40de-944b-e07fc1f90ae7', 'Aisha@example.com', 'Aisha');
-         INSERT INTO lines VALUES (1, 2, 'sku_1');",
+         INSERT INTO lines VALUES (1, 2, 'sku_1');
+         -- Made by an extension this app doesn't have.
+         PRAGMA writable_schema = ON;
+         INSERT INTO sqlite_master VALUES
+             ('table', 'vectors', 'vectors', 0, 'CREATE VIRTUAL TABLE vectors USING vec0(x)');",
     )
     .unwrap();
     let bridge = crate::CoreBridge::spawn();
@@ -178,7 +182,14 @@ fn postgres_finds_a_pasted_id_and_steps_round_what_it_cant_read() {
         1,
         "DROP ROLE IF EXISTS find_id_reader; CREATE ROLE find_id_reader LOGIN PASSWORD 'rowkery';
          GRANT USAGE ON SCHEMA find_id TO find_id_reader;
-         GRANT SELECT ON find_id.events TO find_id_reader",
+         GRANT SELECT ON find_id.events TO find_id_reader;
+         GRANT SELECT (id) ON find_id.people TO find_id_reader;
+         GRANT SELECT (id) ON find_id.old_people TO find_id_reader;
+         CREATE TABLE find_id.slow (id text PRIMARY KEY);
+         INSERT INTO find_id.slow VALUES ('slow_1');
+         GRANT SELECT ON find_id.slow TO find_id_reader;
+         ALTER TABLE find_id.slow ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY slow ON find_id.slow USING ((SELECT true FROM pg_sleep(0.5)))",
     );
     let mut config = match bridge
         .list_connections()
@@ -203,7 +214,28 @@ fn postgres_finds_a_pasted_id_and_steps_round_what_it_cant_read() {
         .open_window("r", "pg-find-reader", None)
         .expect("open");
     let found = bridge.find_id("r", uid.into(), None).expect("find");
-    assert_eq!((at(&found), found.unread), (vec!["events.id".into()], 0));
+    assert_eq!(at(&found), ["events.id", "old_people.id"]);
+    assert_eq!(found.unread, 0);
+    // Its other columns can't be read, so its row can't: it's found all the same.
+    assert_eq!(found.hits[0].found.columns.len(), 2);
+    assert_eq!(found.hits[1].found.columns.len(), 0);
+
+    // Quick Look's own lookups meanwhile wait their turn, and don't stop it.
+    thread::scope(|s| {
+        let search = s.spawn(|| bridge.find_id("r", "slow_1".into(), None));
+        thread::sleep(Duration::from_millis(200));
+        let rows = bridge.follow_keys(
+            "r",
+            vec![FollowLookup {
+                schema: "find_id".into(),
+                table: "events".into(),
+                column: "id".into(),
+                value: Value::Text(uid.into()),
+            }],
+        );
+        assert!(rows.expect("follow")[0].is_some());
+        assert_eq!(at(&search.join().unwrap().expect("find")), ["slow.id"]);
+    });
     bridge.close_window("r");
     run(1, "DROP SCHEMA find_id CASCADE; DROP ROLE find_id_reader");
     std::env::remove_var("ROWKERY_CONFIG_DIR");

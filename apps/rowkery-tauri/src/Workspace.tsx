@@ -4491,7 +4491,7 @@ export function Workspace({
       const found = await findId(windowId, id, short && open ? nearTables(schemaTree, open) : null);
       return idAnswer(id, found, schemaTree, open, presenting ? (dbMarks ?? null) : null);
     } catch (e) {
-      return { items: [], note: `Couldn't look for this ID: ${String(e)}` };
+      return { items: [], note: presenting ? "Couldn't look for this ID" : `Couldn't look for this ID: ${String(e)}` };
     }
   });
 

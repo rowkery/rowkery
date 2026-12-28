@@ -528,7 +528,10 @@ impl SqliteDriver {
     /// Every column with a unique index of its own, for ⌘K's Paste any ID,
     /// each with the index's collation. The rowid behind an INTEGER PRIMARY
     /// KEY is in no index list, so a key of one column with no index counts.
+    /// Virtual tables are left out: one whose module isn't built in fails
+    /// the pragmas for the whole file.
     pub fn id_keys(&self) -> Result<Vec<IdKey>, DriverError> {
+        const REAL: &str = "m.sql NOT LIKE 'CREATE VIRTUAL TABLE%'";
         let conn = self.connection()?;
         let guard = conn
             .lock()
@@ -541,12 +544,12 @@ impl SqliteDriver {
                  JOIN pragma_index_list(m.name) il ON il.\"unique\" AND NOT il.partial
                  JOIN pragma_index_xinfo(il.name) x ON x.key
                  JOIN pragma_table_xinfo(m.name) c ON c.cid = x.cid
-                 WHERE m.type = 'table' AND {NOT_INTERNAL}
+                 WHERE m.type = 'table' AND {NOT_INTERNAL} AND {REAL}
                    AND (SELECT count(*) FROM pragma_index_info(il.name)) = 1
                  UNION
                  SELECT m.name, c.name, c.type, NULL
                  FROM sqlite_master m JOIN pragma_table_info(m.name) c ON c.pk = 1
-                 WHERE m.type = 'table' AND {NOT_INTERNAL} AND upper(c.type) = 'INTEGER'
+                 WHERE m.type = 'table' AND {NOT_INTERNAL} AND {REAL} AND upper(c.type) = 'INTEGER'
                    AND (SELECT count(*) FROM pragma_table_info(m.name) WHERE pk > 0) = 1
                    AND NOT EXISTS (SELECT 1 FROM pragma_index_list(m.name) WHERE origin = 'pk')
                  ORDER BY 1, 2"

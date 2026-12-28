@@ -1699,9 +1699,6 @@ pub async fn session_list_databases(
         .collect())
 }
 
-/// The server's databases (minus its own) as schemas of [`CATALOG`], with
-/// their tables, views, columns, keys, indexes and foreign keys, from
-/// `information_schema`. Row counts are the server's estimates.
 /// Every column with a unique index of its own, for ⌘K's Paste any ID, in
 /// the databases this login sees. Left out: columns it can't read, indexes
 /// over a prefix or an expression, ones the optimizer is told to ignore, and
@@ -1792,6 +1789,9 @@ pub async fn session_numbers(
         .collect())
 }
 
+/// The server's databases (minus its own) as schemas of [`CATALOG`], with
+/// their tables, views, columns, keys, indexes and foreign keys, from
+/// `information_schema`. Row counts are the server's estimates.
 pub async fn session_introspect(session: &mut MysqlSession) -> Result<SchemaCatalog, DriverError> {
     let mariadb = session.flavor == Flavor::Mariadb;
     let where_schema = format!("NOT IN ({SYSTEM_SCHEMAS})");

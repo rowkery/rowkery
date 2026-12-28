@@ -2178,37 +2178,32 @@ fn read_only_begin(limit: Duration) -> String {
     )
 }
 
-/// The first row of each of `reads` with its columns' types, bounded and
-/// READ ONLY like [`session_read_only`]. `None` where there was none or it
-/// couldn't be read.
-pub async fn session_first_rows(
+/// `sql`'s first row with its columns' types, bounded and READ ONLY like
+/// [`session_read_only`]. `None` when there is none or it can't be read.
+pub async fn session_first_row(
     session: &PostgresSession,
-    reads: &[String],
+    sql: &str,
     limit: Duration,
-) -> Vec<Option<RowBatch>> {
-    let mut out = Vec::with_capacity(reads.len());
+) -> Option<RowBatch> {
     let begin = read_only_begin(limit);
-    for sql in reads {
-        let mut first = None;
-        // Pipelined on the one socket, in this order.
-        let (began, read, ended) = futures::join!(
-            session_execute(session, &begin),
-            stream_with(
-                session,
-                sql,
-                StreamOptions::default(),
-                |b, _| {
-                    first.get_or_insert(b);
-                    Ok(())
-                },
-                false
-            ),
-            session_execute(session, "COMMIT"),
-        );
-        let ok = began.is_ok() && read.is_ok() && ended.is_ok();
-        out.push(first.filter(|b| ok && !b.rows.is_empty()));
-    }
-    out
+    let mut first = None;
+    // Pipelined on the one socket, in this order.
+    let (began, read, ended) = futures::join!(
+        session_execute(session, &begin),
+        stream_with(
+            session,
+            sql,
+            StreamOptions::default(),
+            |b, _| {
+                first.get_or_insert(b);
+                Ok(())
+            },
+            false
+        ),
+        session_execute(session, "COMMIT"),
+    );
+    let ok = began.is_ok() && read.is_ok() && ended.is_ok();
+    first.filter(|b| ok && !b.rows.is_empty())
 }
 
 /// What the plan hints need about `tables` (schema, table): each one's

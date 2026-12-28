@@ -110,8 +110,8 @@ function stubTauri({ PERSON }) {
             send({ t: "rows", seq: 0, rows });
             send({ t: "done", status: "ok", row_count: rows.length, affected_rows: null, elapsed_ms: 2, first_row_ms: 1, frames: 1, error: null, sqlstate: null, error_position: null, hold: null });
           }, 5);
-          const where = args.filter ? ` WHERE ${args.filter}` : "";
-          return { query_id: queryId, sql: `SELECT * FROM public.${args.table}${where} ORDER BY id LIMIT ${args.limit}` };
+          const where = args.filter ? `\nWHERE (${args.filter})` : "";
+          return { query_id: queryId, sql: `SELECT * FROM public.${args.table}${where}\nORDER BY id\nLIMIT ${args.limit}` };
         }
         case "follow_keys":
           return args.lookups.map(() => null);
@@ -245,6 +245,43 @@ await page.keyboard.press("ArrowDown");
 const moved = await selected();
 await page.waitForSelector(lead);
 check((await selected()) === moved && !moved.startsWith("row:"), `a cursor already moved stays on its row (${moved})`);
+await closeK();
+
+// 5b · ↵ on a pasted name, and ↵ that something else then overtakes.
+const pastedAsks = (await finds()).length;
+await openK();
+await paste("events_2026");
+await page.keyboard.press("Enter");
+await page.waitForSelector('[data-testid="cp-panel"]', { state: "detached" });
+await page.waitForTimeout(200);
+check((await lastBrowse()).table === "events_2026" && !(await lastBrowse()).filter, "a pasted table name opens the table");
+check((await finds()).length === pastedAsks, "and asks nothing");
+await openK();
+await paste("events_202");
+await page.keyboard.press("Enter");
+await page.waitForSelector('[data-testid="cp-panel"]', { state: "detached" });
+check((await finds()).length === pastedAsks + 1, "a pasted part of a name is looked up, and ↵ then opens the table it names");
+await openK();
+await paste("events2026");
+await page.keyboard.press("Enter");
+await page.keyboard.press("ArrowDown");
+const kept = await selected();
+await page.waitForSelector(lead);
+check((await selected()) === kept, `moving the cursor calls a waiting ↵ off (${kept})`);
+await closeK();
+await openK();
+const browses = () => page.evaluate(() => window.__CALLS__.filter((c) => c.cmd === "browse_table").length);
+await paste("ord_8fK2x9");
+await page.keyboard.press("Enter");
+const browsed = await browses();
+await page.waitForTimeout(250);
+await page.mouse.click(5, 5);
+await page.waitForTimeout(400);
+check((await browses()) === browsed, "so does closing ⌘K");
+await openK();
+await paste("redis://:s3cr3tPw@cache.internal:6379/0");
+await page.waitForTimeout(220);
+check(!(await finds()).some((f) => f.text.includes("s3cr3t")), "a pasted URL with a password is never looked up");
 await closeK();
 
 // 6 · Nowhere, and a failure.

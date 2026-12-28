@@ -58,12 +58,28 @@ describe("idIn", () => {
     ["5716", "5716"],
     ["aisha@example.com", "aisha@example.com"],
     ["xKdLqPzRtA", "xKdLqPzRtA"],
+    ["INV/2026/0042", "INV/2026/0042"],
+    ["dGVzdDEyMw==", "dGVzdDEyMw=="],
   ])("reads %j as an ID", (raw, id) => expect(idIn(raw)).toBe(id));
 
   it.each(["", "orders", "failed_jobs", "new tab", "wallet tx 12", "v2", "Settings", "SELECT 1", "x'1'='1"])(
     "leaves %j alone",
     (raw) => expect(idIn(raw)).toBeNull(),
   );
+
+  it.each([
+    "redis://:s3cr3tPw@cache.internal:6379/0",
+    "postgresql+asyncpg://u:pw1@h/db",
+    "app:s3cr3tPw@h:27017/db",
+    "password=s3cr3t",
+    "~/data/file1.csv",
+    "../file1.csv",
+    "/tmp/file1.csv",
+    "ghp_1234567890abcdefABCDEF",
+    "sk_live_4eC39HqLyjWDarjtT1",
+    "AKIAIOSFODNN7EXAMPLE",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+  ])("never sends %j to the database", (raw) => expect(idIn(raw)).toBeNull());
 });
 
 it("looks a short number up near the open table, a snowflake everywhere", () => {
@@ -90,6 +106,12 @@ describe("idAnswer", () => {
       ["customers 5716", "Priya Kumar"],
       ["profiles 5716", "Priya"],
     ]);
+  });
+
+  it("shows a row that couldn't be read by the ID alone", () => {
+    const { items } = answer([hit("customers", "id", {})]);
+    expect(items.map((i) => [i.label, i.detail])).toEqual([["customers 5716", undefined]]);
+    expect(items[0].target).toMatchObject({ column: "id", value: { Text: "5716" } });
   });
 
   it("puts the open table's row first", () => {

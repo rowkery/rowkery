@@ -675,6 +675,9 @@ struct CoreState {
     sqlite_tabs: SharedSqliteTabs,
     /// Each window's columns with a unique index, once an ID was pasted.
     id_keys: HashMap<String, find_id::IdKeys>,
+    /// Numbers each window's ID searches, apart from Quick Look's batches: a
+    /// newer search stops an older one, a page's own lookups don't.
+    id_searches: HashMap<String, Arc<AtomicU64>>,
     runtime: Handle,
     /// Writes, commits, imports and SQL file runs in flight.
     busy: Arc<Busy>,
@@ -2632,6 +2635,7 @@ fn window_transactions(state: &CoreState, window_id: &str, held: bool) -> Vec<u6
 fn close_window_now(state: &mut CoreState, window_id: String) {
     state.windows.remove(&window_id);
     state.id_keys.remove(&window_id);
+    state.id_searches.remove(&window_id);
     if let Ok(mut tabs) = state.sqlite_tabs.lock() {
         drop_conns(tabs.forget_window(&window_id));
     }
@@ -3634,6 +3638,8 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
                 return;
             };
             let keys = state.id_keys.entry(window_id.clone()).or_default().clone();
+            let latest = state.id_searches.entry(window_id.clone()).or_default();
+            let (latest, seq) = (latest.clone(), latest.fetch_add(1, Ordering::SeqCst) + 1);
             match target {
                 WindowTarget::Sqlite { path, .. } => {
                     thread::spawn(move || {
@@ -3647,11 +3653,10 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
                     config,
                 } => {
                     let pool = state.mysql_pool.clone();
-                    let (generation, latest) = pool
+                    let generation = pool
                         .lock()
-                        .map(|mut p| (p.generation(&window_id), p.quick_look_seq(&window_id)))
+                        .map(|p| p.generation(&window_id))
                         .unwrap_or_default();
-                    let seq = latest.fetch_add(1, Ordering::SeqCst) + 1;
                     state.runtime.spawn(async move {
                         let slot = mysql::MysqlSlot {
                             pool,
@@ -3669,11 +3674,10 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
                     config,
                 } => {
                     let pool = state.pool.clone();
-                    let (generation, latest) = pool
+                    let generation = pool
                         .lock()
-                        .map(|mut p| (p.generation(&window_id), p.quick_look_seq(&window_id)))
+                        .map(|p| p.generation(&window_id))
                         .unwrap_or_default();
-                    let seq = latest.fetch_add(1, Ordering::SeqCst) + 1;
                     state.runtime.spawn(async move {
                         let superseded = || latest.load(Ordering::SeqCst) != seq;
                         let found = find_id::postgres(
@@ -4648,6 +4652,7 @@ impl CoreBridge {
                     mysql_pool,
                     sqlite_tabs: SharedSqliteTabs::default(),
                     id_keys: HashMap::new(),
+                    id_searches: HashMap::new(),
                     runtime: runtime_handle,
                     busy: thread_busy,
                 };

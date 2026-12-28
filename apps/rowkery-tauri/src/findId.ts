@@ -19,17 +19,24 @@ export interface IdAnswer {
 const MAX_ROWS = 5;
 /** Past this an ID isn't repeated in its row: it's in the field just above. */
 const LONG_ID = 40;
+/** `redis://…`, `/tmp/a1`, `~/data/a1.csv`, or a URL's `user:password@host`. */
+const URL_OR_PATH = /:\/\/|^[~.]{0,2}\/|:.*@/;
+/** How well-known keys and tokens start (GitHub, GitLab, OpenAI, Stripe, Slack, AWS, a JWT). */
+const SECRET = /^(gh[a-z]_|github_pat_|glpat-|sk-|[sr]k_(live|test)_|whsec_|xox[a-z]-|A[KS]IA[A-Z0-9]{16}|eyJ)/;
 
 /**
  * The ID in what was typed or pasted into ⌘K, or null when it doesn't read
  * as one: a number, an email, or one word of six characters or more with a
  * digit in it (a uuid, `ord_8fK2x9`) or capitals inside it (`xKdLqPzRtA`).
  * A `#`, quotes and a trailing comma copied along with it are dropped.
+ * Never a URL, a path or a secret: an ID is sent to the database, which may
+ * log it, and ⌘K is also where a connection string is pasted.
  */
 export function idIn(raw: string): string | null {
   const text = raw.trim().replace(/[,;]$/, "").replace(/^(["'`])(.*)\1$/, "$2").replace(/^#/, "");
   if (/^\d{1,19}$/.test(text)) return text;
-  if (text.length < 6 || text.length > 200 || !/^[\w.@+:/=~-]+$/.test(text)) return null;
+  if (text.length < 6 || text.length > 200 || !/^[\w.@+:/~-]+={0,2}$/.test(text)) return null;
+  if (URL_OR_PATH.test(text) || SECRET.test(text)) return null;
   const email = /^[^@]+@[^@]+\.[^@]+$/.test(text);
   const capitalsInside = text.length >= 8 && /[a-z][A-Z]/.test(text);
   return /\d/.test(text) || email || capitalsInside ? text : null;
@@ -96,7 +103,8 @@ export function idAnswer(
     // The row's own key where it has one, else the ID as it was pasted.
     const keyColumn = key.length === 1 ? key[0] : hit.column;
     const keyValue = shown.find((s) => s.column.name === keyColumn)?.value;
-    const keyText = keyValue ? safeFormatCell(keyValue) : "";
+    const unreadRow = !hit.columns.length && !hidden?.has(hit.column);
+    const keyText = keyValue ? safeFormatCell(keyValue) : unreadRow ? id : "";
     const label = [manySchemas ? `${t.schema}.${t.name}` : t.name, keyText.length > LONG_ID ? "" : keyText]
       .filter(Boolean)
       .join(" ");

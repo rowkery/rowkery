@@ -42,12 +42,21 @@ pub struct IdKey {
     pub only: bool,
 }
 
-/// `text` as digits and nothing else, without leading zeros: a number that
-/// an integer column can hold as written.
-fn as_int(text: &str) -> Option<i64> {
-    let digits = text.bytes().all(|b| b.is_ascii_digit());
+/// `text` when it is a number written as a column would hold it: digits and
+/// nothing else, without leading zeros, no more than a decimal's usual 38.
+fn as_number(text: &str) -> Option<&str> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let plain = text == "0" || !text.starts_with('0');
-    (digits && plain).then(|| text.parse().ok()).flatten()
+    (digits && plain && text.len() <= 38).then_some(text)
+}
+
+/// A number in an integer column's range. Past it, Postgres would compare as
+/// numeric and read the whole table. Only MySQL has unsigned columns.
+fn as_int(engine: EngineKind, text: &str) -> Option<&str> {
+    as_number(text).filter(|t| match engine {
+        EngineKind::Mysql => t.parse::<u64>().is_ok(),
+        _ => t.parse::<i64>().is_ok(),
+    })
 }
 
 /// 32 hex digits, with the usual four dashes or none.
@@ -63,22 +72,24 @@ fn is_uuid(text: &str) -> bool {
 impl IdKey {
     /// `column = literal`, or `None` when the column can't hold `text`.
     fn predicate(&self, engine: EngineKind, text: &str) -> Option<String> {
-        let quoted = || Value::Text(text.into());
-        let value = match self.kind {
-            KeyKind::Uuid => is_uuid(text).then(quoted)?,
-            KeyKind::Text => quoted(),
-            KeyKind::Int | KeyKind::Decimal => Value::Int(as_int(text)?),
-            KeyKind::Any => as_int(text).map_or_else(quoted, Value::Int),
+        let number = match self.kind {
+            KeyKind::Uuid if !is_uuid(text) => return None,
+            KeyKind::Uuid | KeyKind::Text => None,
+            KeyKind::Int => Some(as_int(engine, text)?),
+            KeyKind::Decimal => Some(as_number(text)?),
+            KeyKind::Any => as_int(engine, text),
         };
-        let collate = match (&self.collation, &value) {
-            (Some(c), Value::Text(_)) => format!(" COLLATE {}", quote_ident(engine, c)),
-            _ => String::new(),
+        let literal = match (number, &self.collation) {
+            (Some(n), _) => n.to_string(),
+            (None, collation) => {
+                let quoted = sql_literal(engine, &Value::Text(text.into()))?;
+                match collation {
+                    Some(c) => format!("{quoted} COLLATE {}", quote_ident(engine, c)),
+                    None => quoted,
+                }
+            }
         };
-        Some(format!(
-            "{} = {}{collate}",
-            quote_ident(engine, &self.column),
-            sql_literal(engine, &value)?
-        ))
+        Some(format!("{} = {literal}", quote_ident(engine, &self.column)))
     }
 
     fn select(&self, engine: EngineKind, what: &str, predicate: &str) -> String {
@@ -235,7 +246,12 @@ mod tests {
         assert_eq!(sql(Postgres, KeyKind::Int, "5716"), is("5716"));
         assert_eq!(sql(Mysql, KeyKind::Text, "5716"), is("'5716'"));
         // Past a bigint, Postgres would compare as numeric and read the table.
-        assert_eq!(sql(Postgres, KeyKind::Int, "99999999999999999999"), None);
+        assert_eq!(sql(Postgres, KeyKind::Int, "9999999999999999999"), None);
+        let unsigned = sql(Mysql, KeyKind::Int, "9999999999999999999");
+        assert_eq!(unsigned, is("9999999999999999999"));
+        assert_eq!(sql(Mysql, KeyKind::Int, "99999999999999999999"), None);
+        let decimal = sql(Postgres, KeyKind::Decimal, "99999999999999999999");
+        assert_eq!(decimal, is("99999999999999999999"));
         // A leading zero is part of a text ID, not of a number.
         assert_eq!(sql(Postgres, KeyKind::Int, "0042"), None);
         assert_eq!(sql(Sqlite, KeyKind::Any, "0042"), is("'0042'"));

@@ -348,7 +348,7 @@ fn mysql_finds_a_pasted_id_by_its_unique_columns() {
          CREATE TABLE fi_orders (id BIGINT UNSIGNED PRIMARY KEY, ref VARCHAR(40) CHARACTER SET latin1 UNIQUE, a INT, b INT, UNIQUE (a, b));
          CREATE TABLE fi_locked (id CHAR(36) PRIMARY KEY);
          INSERT INTO fi_people VALUES ('7c9e6679-7425-40de-944b-e07fc1f90ae7', 'Aisha', 'bio_12345');
-         INSERT INTO fi_orders VALUES (5716, 'ord_8fK2x9', 1, 2), (7, '5716', 1, 3)",
+         INSERT INTO fi_orders VALUES (5716, 'ord_8fK2x9', 1, 2), (7, '5716', 1, 3), (9999999999999999999, NULL, 1, 4)",
     );
     let find = |text: &str, near| bridge.find_id("w", text.into(), near).expect("find");
     let found = find("7c9e6679-7425-40de-944b-e07fc1f90ae7", None);
@@ -358,6 +358,8 @@ fn mysql_finds_a_pasted_id_by_its_unique_columns() {
     let mine = near("rowkery", &["fi_orders", "fi_people"]);
     assert_eq!(at(&find("5716", mine)), ["fi_orders.id", "fi_orders.ref"]);
     assert_eq!(at(&find("ord_8fK2x9", None)), ["fi_orders.ref"]);
+    // Past a signed bigint.
+    assert_eq!(at(&find("9999999999999999999", None)), ["fi_orders.id"]);
     // Unique over its first letters only.
     assert_eq!(at(&find("bio_12345", None)), [""; 0]);
 
