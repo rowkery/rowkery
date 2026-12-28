@@ -33,8 +33,8 @@ import { nextMark, shownChanges, type RerunMarks } from "./rerun";
 import type { SortKey } from "./tableSort";
 import { ProfileBar } from "./GridProfileBar";
 import { Row, type ColumnLooks } from "./GridRow";
-import { isIdText, sharedStart } from "./cellTone";
-import { COL_DEFAULT, COL_MIN_WIDTH, ROW_HEIGHT, WIDTH_SAMPLE_ROWS, columnWindow, initialWidths } from "./gridLayout";
+import { isIdText, mayHoldIds, sharedStart } from "./cellTone";
+import { COL_DEFAULT, COL_MAX_AUTO_WIDTH, COL_MIN_WIDTH, ROW_HEIGHT, WIDTH_SAMPLE_ROWS, columnWindow, initialWidths } from "./gridLayout";
 import { selRect, single, type CellPos, type Selection } from "./gridSelection";
 import type { EditTarget, GridEditing, GridFilterOp, KeyColumns, QuickLookView } from "./gridTypes";
 import "./ResultsGrid.css";
@@ -271,7 +271,7 @@ function ResultsGridView({
   );
 
   const [widths, setWidths] = useState<number[]>(() =>
-    initialWidths(columns, rows, columnWidths, keyColumns),
+    initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns),
   );
   /** How many rows the widths were sized from (streamed results size again as rows arrive). */
   const sizedFrom = useRef(Math.min(rows.length, WIDTH_SAMPLE_ROWS));
@@ -319,19 +319,20 @@ function ResultsGridView({
   const dragCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    setWidths(initialWidths(columns, rows, columnWidths, keyColumns));
+    setWidths(initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns));
     sizedFrom.current = Math.min(rows.length, WIDTH_SAMPLE_ROWS);
     // Size once per result shape, not on every row batch.
-  }, [columnNamesKey, columnWidths, keyColumns]);
+  }, [columnNamesKey, columnWidths, keyColumns, hiddenColumns]);
   // A result that streams in arrives in small first frames: until
   // WIDTH_SAMPLE_ROWS rows are in, each batch may widen a column to fit them
   // (never narrow one, so nothing being read shifts left; a dragged width is
-  // the saved one and stays).
+  // the saved one and stays). Only a column that turns out not to be all IDs
+  // comes back to the usual limit.
   useEffect(() => {
     if (sizedFrom.current >= WIDTH_SAMPLE_ROWS || rowCount <= sizedFrom.current) return;
     sizedFrom.current = Math.min(rowCount, WIDTH_SAMPLE_ROWS);
-    const fit = initialWidths(columns, rows, columnWidths, keyColumns);
-    setWidths((w) => (w.length === fit.length ? w.map((x, i) => Math.max(x, fit[i])) : fit));
+    const fit = initialWidths(columns, rows, columnWidths, keyColumns, hiddenColumns);
+    setWidths((w) => (w.length === fit.length ? w.map((x, i) => Math.max(fit[i] > COL_MAX_AUTO_WIDTH ? x : Math.min(x, COL_MAX_AUTO_WIDTH), fit[i])) : fit));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowCount]);
 
@@ -541,8 +542,8 @@ function ResultsGridView({
   const sampled = Math.min(rowCount, WIDTH_SAMPLE_ROWS);
   const idCols = useMemo(
     () =>
-      columns.map((_, c) => {
-        if (looks.numeric[c] || looks.json[c] || looks.timestamp[c] || looks.hidden[c]) return false;
+      columns.map((col, c) => {
+        if (looks.hidden[c] || !mayHoldIds(col.type_name)) return false;
         let any = false;
         for (let r = 0; r < sampled; r++) {
           if (rows.isNull(r, c)) continue;
@@ -751,7 +752,10 @@ function ResultsGridView({
       if (!el) return;
       const left = colOffsets[pos.col] ?? 0;
       const right = left + (widths[pos.col] ?? 0);
-      if (left - gutterWidth < el.scrollLeft) {
+      if (right - left > el.clientWidth - gutterWidth) {
+        // Wider than the sheet: its start, unless it fills the sheet already.
+        if (left - gutterWidth > el.scrollLeft || right < el.scrollLeft + el.clientWidth) el.scrollLeft = left - gutterWidth;
+      } else if (left - gutterWidth < el.scrollLeft) {
         el.scrollLeft = left - gutterWidth;
       } else if (right > el.scrollLeft + el.clientWidth) {
         el.scrollLeft = right - el.clientWidth;

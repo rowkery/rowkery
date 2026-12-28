@@ -1,12 +1,13 @@
 import type { Column } from "./types";
 import type { ResultRows } from "./resultStore";
 import type { KeyColumns } from "./gridTypes";
-import { ID_MAX_CHARS, isIdText } from "./cellTone";
+import { ID_MAX_CHARS, isIdText, mayHoldIds } from "./cellTone";
+import { HIDDEN_TEXT } from "./presenting";
 
 /** Paper rows (2026-10-10): 30 px, ruled. */
 export const ROW_HEIGHT = 30;
 export const COL_MIN_WIDTH = 72;
-const COL_MAX_AUTO_WIDTH = 360;
+export const COL_MAX_AUTO_WIDTH = 360;
 export const COL_DEFAULT = 120;
 /** Rows sampled when sizing columns to their content; keeps first paint O(columns). */
 export const WIDTH_SAMPLE_ROWS = 50;
@@ -97,17 +98,20 @@ export function initialWidths(
   rows: ResultRows,
   saved?: Record<string, number>,
   keys?: KeyColumns | null,
+  /** Columns Presenting hides: sized to their dots, since a width tells how long the values are. */
+  hidden?: ReadonlySet<string> | null,
 ): number[] {
   const sample = Math.min(rows.length, WIDTH_SAMPLE_ROWS);
   const charPx = cellChar();
   return columns.map((c, ci) => {
     const w = saved?.[c.name];
     if (w && w >= COL_MIN_WIDTH) return w;
-    let text = 0;
+    const dots = !!hidden?.has(c.name);
+    let text = dots ? cellTextWidth(HIDDEN_TEXT) : 0;
     // A column of long IDs is as wide as they are.
     let ids = false;
     let words = false;
-    for (let r = 0; r < sample; r++) {
+    for (let r = 0; r < sample && !dots; r++) {
       if (rows.isNull(r, ci)) {
         text = Math.max(text, 4 * charPx);
         continue;
@@ -124,7 +128,7 @@ export function initialWidths(
       (measureText(c.name, "name") ?? c.name.length * HEADER_CHAR_PX) + 5 + (measureText(c.type_name, "type") ?? c.type_name.length * TYPE_CHAR_PX);
     // +1: subpixel advances round up in layout, and 1px short is an ellipsis.
     const fit = Math.ceil(Math.max(text, header) + CELL_PADDING_PX + icon + 1);
-    return Math.min(ids && !words ? Infinity : COL_MAX_AUTO_WIDTH, Math.max(COL_MIN_WIDTH, fit));
+    return Math.min(ids && !words && mayHoldIds(c.type_name) ? Infinity : COL_MAX_AUTO_WIDTH, Math.max(COL_MIN_WIDTH, fit));
   });
 }
 

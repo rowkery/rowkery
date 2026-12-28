@@ -3,8 +3,9 @@
 // column of UUIDs or hashes is as wide as they are, a column of URLs still
 // stops at 360 px. The start every ID in view shares steps back. With a cell
 // selected, the same value in its column is washed, and in an ID column the
-// others step back where they match it. Copy takes the whole ID. A sensitive
-// column gets none of it while Presenting. An empty table, 24 columns
+// others step back where three or more characters in a row match it. Copy takes the whole ID. A sensitive
+// column gets none of it while Presenting, and its width is its dots'. A
+// window narrower than the column. An empty table, 24 columns
 // scrolled sideways, light and dark.
 //
 //   cd apps/rowkery-tauri && npx vite --port 1420 &
@@ -126,8 +127,8 @@ await shot("1-light");
 await page.click(cell(0, 2));
 check((await lit(2)).join() === "1", `the same hash is washed (rows ${await lit(2)})`);
 check((await tone(1, 2)) === (await text(1, 2)), "and reads whole");
-const against = await tone(2, 2);
-check(/\(/.test(against) && against.replace(/[()]/g, "") === (await text(2, 2)), `the others step back where they match (${against})`);
+const against = await tone(16, 2);
+check(/\(/.test(against) && against.replace(/[()]/g, "") === (await text(16, 2)), `the others step back where they match (${against})`);
 await shot("2-selected");
 await page.keyboard.press("ArrowDown");
 await page.waitForTimeout(100);
@@ -160,9 +161,29 @@ check((await lit(1)).join() === "1" && (await tone(2, 1)).startsWith("(tok_"), "
 await page.click(presentBtn);
 await page.waitForSelector(`${cell(0, 1)}[data-hidden]`);
 check((await lit(1)).length === 0 && (await tone(2, 1)) === "••••••", "on: dots, and no wash");
+check((await width("token")) < 130, `nor how long they are (${Math.round(await width("token"))} px)`);
 await page.click(presentBtn);
 
-// 5. Dark, and an empty table.
+// 5. A sheet narrower than the column: it shows the ID's start, and ↓ keeps it still.
+await page.setViewportSize({ width: 760, height: 800 });
+await page.waitForTimeout(150);
+await page.click(cell(0, 0));
+await page.keyboard.press("ArrowRight");
+await page.keyboard.press("ArrowRight");
+const lefts = [];
+for (let i = 0; i < 4; i++) {
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(80);
+  lefts.push(await page.$eval(wrap, (e) => e.scrollLeft));
+}
+const start = await page.evaluate(([w, c]) => document.querySelector(c).getBoundingClientRect().left - document.querySelector(`${w} .rg-row .rg-gutter`).getBoundingClientRect().right, [ws, cell(4, 2)]);
+check(new Set(lefts).size === 1 && Math.abs(start) < 2, `↓ in a column wider than the sheet doesn't move it sideways (${lefts}, ${start})`);
+await shot("6-narrow");
+await page.setViewportSize({ width: 1640, height: 800 });
+await page.$eval(wrap, (e) => (e.scrollLeft = 0));
+await page.waitForTimeout(150);
+
+// 6. Dark, and an empty table.
 await page.click(cell(0, 2));
 await theme("dark");
 await page.waitForTimeout(200);
