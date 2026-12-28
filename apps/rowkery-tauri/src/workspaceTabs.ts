@@ -26,9 +26,10 @@ export interface QueryTab {
   /**
    * "sessions": the server's sessions (SessionsView.tsx), Postgres and MySQL.
    * "health": the database's health (HealthView.tsx).
+   * "recording": what other programs write (RecordingView.tsx); never saved.
    * "import": Import CSV's preview, beside its panel; never saved.
    */
-  kind: "query" | "table" | "sessions" | "health" | "import";
+  kind: "query" | "table" | "sessions" | "health" | "recording" | "import";
   title: string;
   sql: string;
   view?: ResultsView;

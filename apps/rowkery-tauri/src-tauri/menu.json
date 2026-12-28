@@ -230,6 +230,11 @@
         "accelerator": null
       },
       {
+        "id": "record-writes",
+        "title": "Record Writes",
+        "accelerator": null
+      },
+      {
         "separator": true
       },
       {

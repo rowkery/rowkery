@@ -1248,3 +1248,59 @@ export interface HealthReport {
 export async function databaseHealth(windowId: string): Promise<HealthReport> {
   return invoke("database_health", { windowId });
 }
+
+/** A recording's tables, rows and state, as rowkery-core `recording.rs` and rowkery-bridge `recording.rs` send them. */
+export interface RecordedTable {
+  schema: string;
+  name: string;
+  columns: { name: string; type_name: string }[];
+  /** Which of `columns` tell one row from another; empty without a key. */
+  key: number[];
+  state:
+    | { kind: "compared" | "created" | "dropped" | "emptied" | "rebuilt" | "at_stop" }
+    | { kind: "unread"; message: string };
+  /** Rows written that aren't listed. */
+  more: number;
+  more_removed: boolean;
+  /** The most rows that may have come and gone without being seen. */
+  unseen: number;
+  row_security: boolean;
+}
+
+export interface RecordedChange {
+  /** Its place in the report's `tables`. */
+  table: number;
+  kind: "added" | "changed" | "removed" | "came_and_went";
+  row: (string | null)[];
+  was: { column: number; value: string | null }[];
+}
+
+export interface RecordingReport {
+  tables: RecordedTable[];
+  moments: { at_ms: number; changes: RecordedChange[] }[];
+}
+
+export interface RecordingState {
+  id: number;
+  phase: "recording" | "reading" | "checking" | "done";
+  ended: { kind: "stopped" | "time_limit" } | { kind: "lost"; message: string } | null;
+  elapsed_ms: number;
+  limit_ms: number;
+  revision: number;
+  /** null when the caller has this revision. */
+  report: RecordingReport | null;
+}
+
+/** Records what other programs write to the window's database; resolves once it is recording. */
+export async function startRecording(windowId: string): Promise<void> {
+  return invoke("start_recording", { windowId });
+}
+
+export async function stopRecording(windowId: string): Promise<void> {
+  return invoke("stop_recording", { windowId });
+}
+
+/** How the window's recording is going; its rows come along unless `seen` is their revision. */
+export async function recording(windowId: string, seen: number | null): Promise<RecordingState | null> {
+  return invoke("recording", { windowId, seen });
+}

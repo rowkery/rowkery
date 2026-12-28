@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rowkery_bridge::{CoreBridge, EventSink, HeldLock, SessionRow, StopKind, StopOutcome};
+use rowkery_bridge::{
+    CoreBridge, EventSink, HeldLock, RecordingState, SessionRow, StopKind, StopOutcome,
+};
 use rowkery_core::config::{ConfigNotice, ThemePreference};
 use rowkery_core::connections::ConnectionRecord;
 use rowkery_core::db::postgres::DatabaseInfo;
@@ -506,6 +508,28 @@ async fn list_sessions(app: AppHandle, window_id: String) -> Result<Vec<SessionR
 #[tauri::command]
 async fn database_health(app: AppHandle, window_id: String) -> Result<HealthReport, String> {
     on_blocking_pool(app, move |bridge| bridge.health(&window_id)).await?
+}
+
+/// Records what other programs write to the window's database.
+#[tauri::command]
+async fn start_recording(app: AppHandle, window_id: String) -> Result<(), String> {
+    on_blocking_pool(app, move |bridge| bridge.start_recording(&window_id)).await?
+}
+
+#[tauri::command]
+async fn stop_recording(app: AppHandle, window_id: String) -> Result<(), String> {
+    on_blocking_pool(app, move |bridge| bridge.stop_recording(&window_id)).await
+}
+
+/// How the window's recording is going, with its rows unless `seen` is
+/// their revision.
+#[tauri::command]
+async fn recording(
+    app: AppHandle,
+    window_id: String,
+    seen: Option<u64>,
+) -> Result<Option<RecordingState>, String> {
+    on_blocking_pool(app, move |bridge| bridge.recording(&window_id, seen)).await
 }
 
 /// The table locks one session holds.
@@ -2383,6 +2407,9 @@ pub fn run(mut timings: Timings) {
             table_indexes,
             list_sessions,
             database_health,
+            start_recording,
+            stop_recording,
+            recording,
             session_locks,
             stop_session,
             reload_window_schema,

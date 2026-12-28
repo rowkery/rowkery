@@ -510,6 +510,10 @@
           "keys": ""
         },
         {
+          "title": "Record Writes",
+          "keys": ""
+        },
+        {
           "title": "Match System Appearance",
           "keys": ""
         },
@@ -674,6 +678,10 @@
     },
     {
       "title": "Show health",
+      "keys": ""
+    },
+    {
+      "title": "Record writes",
       "keys": ""
     },
     {

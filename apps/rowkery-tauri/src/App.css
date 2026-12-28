@@ -310,6 +310,10 @@ body,
   --inspector-right: var(--insp-health, 360px);
 }
 
+.app-frame:has(> .workspace:not([hidden])[data-inspector="recording"]) {
+  --inspector-right: var(--insp-recording, 360px);
+}
+
 .app-frame[data-connect] {
   --inspector-right: var(--insp-connect, 380px);
 }

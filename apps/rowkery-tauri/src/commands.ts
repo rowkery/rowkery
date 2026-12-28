@@ -25,6 +25,8 @@ export interface CommandState {
   tableTab: boolean;
   /** The shown tab is the Sessions tab (no editor, no grid of results). */
   sessionsTab?: boolean;
+  /** The window records what other programs write. */
+  recording?: boolean;
   tabCount: number;
   hasSchema: boolean;
   sidebarHidden: boolean;
@@ -573,6 +575,14 @@ export const COMMANDS: Command[] = [
     canRun: (s) => s.connected && !s.connection?.mysql,
   },
   {
+    id: "record-writes",
+    title: (s) => (s.recording ? "Stop recording" : "Record writes"),
+    menuTitle: (s) => (s.recording ? "Stop Recording" : "Record Writes"),
+    synonyms: ["record", "recording", "watch", "writes", "changes", "changed rows", "what changed", "track", "capture", "audit"],
+    // Postgres only so far.
+    canRun: (s) => s.connected && !!s.connection?.postgres,
+  },
+  {
     id: "presenting",
     title: (s) => (s.presenting ? "Stop presenting" : "Start presenting"),
     menuTitle: (s) => (s.presenting ? "Stop Presenting" : "Start Presenting"),
@@ -1046,7 +1056,7 @@ export const MENU_BAR: { submenu: MenuSubmenu; items: (string | null)[] }[] = [
   },
   {
     submenu: "View",
-    items: ["toggle-sidebar", "presenting", null, "refresh", null, "show-data", "show-structure", "show-map", "show-sessions", "show-health", null, "theme:auto", "theme:light", "theme:dark"],
+    items: ["toggle-sidebar", "presenting", null, "refresh", null, "show-data", "show-structure", "show-map", "show-sessions", "show-health", "record-writes", null, "theme:auto", "theme:light", "theme:dark"],
   },
   {
     submenu: "Go",

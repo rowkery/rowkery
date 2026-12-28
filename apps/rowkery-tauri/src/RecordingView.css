@@ -1,0 +1,260 @@
+/* ---------- The Recording tab (2026-12-28) ----------
+   Sessions' line under the tab row, then the rows written, a time over each
+   moment. A mark says what happened to the row: green added, orange changed,
+   red removed. Orange also on Record and the dot while it records. */
+
+.rec-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text2);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rec-state span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rec-state i {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--faint);
+}
+
+.rec-state[data-recording-state="recording"] i {
+  background: var(--acc);
+}
+
+.rec-state[data-lost] {
+  color: var(--del);
+}
+
+.rec-state[data-lost] i {
+  background: var(--del);
+}
+
+.rec-state b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* The first to give way in a narrow window. */
+.rec-total {
+  flex-shrink: 100;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-error {
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--del);
+}
+
+.insp-btn.rec-go {
+  background: var(--acc);
+  color: var(--onfill);
+  font-weight: 600;
+}
+
+.insp-btn.rec-go:hover:not(:disabled) {
+  background: var(--acc2);
+}
+
+.rec-scroll {
+  container-type: inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 16px;
+  outline: none;
+}
+
+.rec-time {
+  margin: 0;
+  padding: 16px 16px 4px;
+  font: 12px var(--sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--mute);
+}
+
+.rec-line {
+  display: grid;
+  grid-template-columns: 12px minmax(90px, 180px) minmax(0, 1fr);
+  gap: 0 12px;
+  width: 100%;
+  padding: 5px 16px;
+  border: 0;
+  background: transparent;
+  font: 12.5px/20px var(--mono);
+  color: var(--text);
+  text-align: left;
+  cursor: default;
+}
+
+.rec-line:hover {
+  background: var(--hover);
+}
+
+.rec-line[data-recording-picked] {
+  background: var(--sel);
+}
+
+.rec-line:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: -2px;
+}
+
+.rec-line > i {
+  font: 600 14px/20px var(--mono);
+  text-align: center;
+}
+
+.rec-line.added > i,
+.rec-kind.added {
+  color: var(--ok);
+}
+
+.rec-line.changed > i,
+.rec-kind.changed {
+  color: var(--acc);
+}
+
+.rec-line.removed > i,
+.rec-kind.removed {
+  color: var(--del);
+}
+
+.rec-line.came_and_went > i,
+.rec-kind.came_and_went {
+  color: var(--mute);
+}
+
+.rec-table {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.rec-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  min-width: 0;
+}
+
+.rec-values > * {
+  max-width: min(100%, 72ch);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rec-values > b {
+  font-weight: 400;
+  color: var(--mute);
+}
+
+.rec-values u {
+  text-decoration: none;
+  color: var(--mute);
+}
+
+.rec-line s,
+.rec-fields s {
+  color: var(--mute);
+}
+
+.rec-line em {
+  font-style: normal;
+  font-weight: 600;
+}
+
+.rec-earlier {
+  margin: 10px 16px 0;
+}
+
+.rec-notes {
+  margin: 18px 16px 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+  font: 12.5px/20px var(--sans);
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+/* Too narrow for values beside the table's name: they go under it. */
+@container (max-width: 520px) {
+  .rec-line {
+    grid-template-columns: 12px minmax(0, 1fr);
+  }
+
+  .rec-values {
+    grid-column: 2;
+  }
+}
+
+/* The inspector's view of one row. */
+.inspector[data-inspector="recording"] {
+  width: var(--insp-recording, 360px);
+}
+
+.rec-title {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rec-kind {
+  margin: 0;
+  font: 500 12.5px var(--sans);
+}
+
+.rec-fields {
+  margin: 0;
+}
+
+.rec-fields > div {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rowline);
+}
+
+.rec-fields dt {
+  font: 12px var(--sans);
+  color: var(--mute);
+}
+
+.rec-fields dd {
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0 0;
+  font: 12.5px/18px var(--mono);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.rec-fields [data-changed] span {
+  font-weight: 600;
+}
+
+.rec-fields [data-null] {
+  color: var(--mute);
+}
