@@ -1254,9 +1254,24 @@ export function Workspace({
     return pk.size || fk.size || notNull.size ? { pk, fk, notNull } : null;
   }, [resultTableKey, schemaTree]);
 
+  // Sensitive columns (marked on the Agents page or from a header): the ones
+  // of the database this window shows, as the MCP server keys them.
+  const marksDb = activeConnection
+    ? activeConnection.kind !== "sqlite"
+      ? (session.database ?? activeConnection.database)
+      : "main"
+    : null;
+  const allMarks = activeConnection?.masked_columns;
+  const dbMarks = marksDb ? allMarks?.[marksDb] : undefined;
+  const hiddenMarks = presenting ? dbMarks : undefined;
+  /** A linked table's hidden columns while presenting. A foreign key may spell the table in another case (SQLite, MySQL). */
+  const hiddenIn = useCallback(
+    (schemaName: string, name: string) =>
+      hiddenMarks?.length ? markedNames(hiddenMarks, { schema: schemaName, name }, true) : null,
+    [hiddenMarks],
+  );
+
   // Staged row edits on a table tab (editBuffer.ts): the grid's editors and marks.
-  /** Set below, where the window's database and its marks are known. */
-  const hiddenInRef = useRef((_schema: string, _table: string): ReadonlySet<string> | null => null);
   const rowEdits = useRowEdits({
     windowId,
     connectionId: activeId,
@@ -1266,7 +1281,7 @@ export function Workspace({
     result: isTableTab && !activeHeld ? result : null,
     table: isTableTab ? activeTable?.table : undefined,
     findTable: (schemaName, name) => allTables(schemaTree).find((t) => t.schema === schemaName && t.name === name)?.table,
-    hiddenIn: (schemaName, name) => hiddenInRef.current(schemaName, name),
+    hiddenIn,
     engine: activeConnection ? engineForConnection(activeConnection) : "postgres",
     safeMode: activeConnection?.safe_mode ?? "off",
     enums: schema?.enums ?? NO_ENUMS,
@@ -1822,25 +1837,14 @@ export function Workspace({
   // transaction. The lookups a row asks for in one go travel as one call.
   const followBatch = useRef<{ lookup: FollowLookup; resolve: (label: string | null) => void }[]>([]);
   const resultTableItem = resultTableKey ? findTable(schemaTree, resultTableKey) : undefined;
-  // Sensitive columns (marked on the Agents page or from a header): the ones
-  // of the database this window shows, as the MCP server keys them.
-  const marksDb = activeConnection
-    ? activeConnection.kind !== "sqlite"
-      ? (session.database ?? activeConnection.database)
-      : "main"
-    : null;
-  const allMarks = activeConnection?.masked_columns;
   // The map's reach is kept for this database.
   const mapDb = depthKey(activeId ?? "", marksDb ?? "");
-  const dbMarks = marksDb ? allMarks?.[marksDb] : undefined;
   const markTable = isTableTab && resultTableItem ? resultTableItem : null;
   const markedSet = useMemo(
     () => (dbMarks?.length ? markedNames(dbMarks, markTable && { schema: markTable.schema, name: markTable.name }) : null),
     [dbMarks, markTable?.schema, markTable?.name],
   );
   const hiddenSet = presenting ? markedSet : null;
-  const hiddenMarks = presenting ? dbMarks : undefined;
-  hiddenInRef.current = (schemaName, name) => (hiddenMarks?.length ? markedNames(hiddenMarks, { schema: schemaName, name }) : null);
   // New maps when what a label may say changes, so no name read before
   // Presenting went on is shown after it.
   const follows = useMemo(
@@ -1848,9 +1852,8 @@ export function Workspace({
       asked: new Map<string, Promise<string | null>>(),
       /** Labels that have landed, read during render (`peek`). */
       landed: new Map<string, string | null>(),
-      hiddenIn: hiddenInRef.current,
     }),
-    [schemaTree, hiddenMarks],
+    [schemaTree, hiddenIn],
   );
   const markColumn = useStableCallback((column: string, marked: boolean) => {
     if (!activeConnection || !marksDb || !markTable) return;
@@ -1859,14 +1862,14 @@ export function Workspace({
     showToast(marked ? "Marked as sensitive" : "No longer sensitive", column);
   });
   const resultTable = resultTableItem?.table;
-  /** Our single-column foreign keys, by column: what Quick Look and ⌘↵ follow. */
+  /** Our single-column foreign keys, by column: what Quick Look and ⌘↵ follow. A hidden key isn't: its filter would print the value. */
   const outgoing = useMemo(() => {
     const map = new Map<string, KeyTarget>();
     for (const f of resultTable?.foreign_keys ?? []) {
-      if (f.columns.length === 1) map.set(f.columns[0], { schema: f.ref_schema, table: f.ref_table, column: f.ref_columns[0] });
+      if (f.columns.length === 1 && !hiddenSet?.has(f.columns[0])) map.set(f.columns[0], { schema: f.ref_schema, table: f.ref_table, column: f.ref_columns[0] });
     }
     return map;
-  }, [resultTable]);
+  }, [resultTable, hiddenSet]);
   const followKeyOf = (column: string, value: Value) => {
     const fk = outgoing.get(column);
     const literal = sqlLiteral(value);
@@ -1887,7 +1890,7 @@ export function Workspace({
           batch.forEach((b, i) => {
             const found = rows[i];
             // A row with nothing to name it by is still a row: "", not "no matching row".
-            b.resolve(found ? (followLabel(found, b.lookup.column, follows.hiddenIn(b.lookup.schema, b.lookup.table)) ?? "") : null);
+            b.resolve(found ? (followLabel(found, b.lookup.column, hiddenIn(b.lookup.schema, b.lookup.table)) ?? "") : null);
           }),
         () => batch.forEach((b) => b.resolve(null)),
       );
@@ -1911,7 +1914,7 @@ export function Workspace({
       }
       return hit;
     };
-  }, [outgoing, activeConnection, windowId, follows]);
+  }, [outgoing, activeConnection, windowId, follows, hiddenIn]);
 
   // Speculative labels: 80 ms after a cell selection settles, every key of its
   // row is looked up in one call (one in flight; a newer row waits and

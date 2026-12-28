@@ -91,8 +91,6 @@ function stubTauri() {
           return { database: "shop", catalog: { databases: [{ name: "shop", schemas: [{ name: "public", tables }] }] }, elapsed_ms: 2, cached: false, open_seq: 1 };
         case "browse_table_sql":
           return `SELECT * FROM ${args.schema}.${args.table}\nORDER BY id${args.limit ? `\nLIMIT ${args.limit}` : ""};`;
-        case "follow_keys":
-          return args.lookups.map((l) => ({ columns: CUSTOMERS.map((c) => ({ name: c.name, type_name: c.type_name })), row: rowOf(l.value.Int - 1) }));
         case "run_query": {
           if (/\borders\b/.test(args.sql)) {
             return {
@@ -187,6 +185,7 @@ await page.click(cell(1, 2));
 await page.keyboard.press("Control+C");
 await page.waitForTimeout(150);
 check((await page.evaluate(() => navigator.clipboard.readText())) === "ben@example.com", "on: Copy copies the real email");
+check((await page.textContent("[data-toast]")).includes("••••••") && !(await page.textContent("[data-toast]")).includes("@"), "on: the toast doesn't print it");
 
 // 4. Quick Look shows dots for the marked column.
 await page.keyboard.press("Space");
@@ -294,5 +293,32 @@ const search = await page.evaluate(() => window.__CALLS__.map(([, a]) => a?.filt
 check(!!search && /full_name/.test(search) && !/email/.test(search), `on: the picker doesn't search the hidden email (${search})`);
 await page.screenshot({ path: `${OUT}/6-picker.png` });
 await page.keyboard.press("Escape");
+
+// 13. Presenting goes on under an open picker (the menu bar leaves the field focused).
+const setPresenting = (on) => page.evaluate(async (v) => (await import("/src/presenting.ts")).setPresenting(v), on);
+await setPresenting(false);
+await page.click(cell(0, 1));
+await page.keyboard.press("F2");
+const list = () => page.$$eval(`${ws} [data-editor-list] [role="option"]`, (els) => els.map((e) => e.textContent).join("|"));
+await page.waitForSelector(`${ws} [data-editor-list] [role="option"]`);
+check((await list()).includes("@"), "off: the picker names customers in full");
+await setPresenting(true);
+await page.waitForTimeout(30);
+check(!(await list()).includes("@"), "on: the names listed before go at once");
+await page.waitForSelector(`${ws} [data-editor-list] [role="option"]`);
+check((await list()).startsWith("1 · Aisha Rahman|"), "on: the list comes back without the email");
+await page.keyboard.press("Escape");
+
+// 14. A foreign key that is hidden itself leads nowhere: no arrow, no lookup of the dots.
+await page.click(`${ws} [data-header="customer_id"]`, { button: "right" });
+await page.click('[data-menu="header"] [data-item="mark"]');
+await page.waitForSelector(`${cell(0, 1)}[data-hidden]`);
+await page.click(cell(0, 1));
+await page.keyboard.press("Space");
+await page.waitForSelector(`${ws} [data-quicklook]`);
+await page.waitForTimeout(300);
+const hiddenKey = await page.textContent(`${ws} [data-quicklook]`);
+check(!hiddenKey.includes("→") && !hiddenKey.includes("no matching"), "on: a hidden key has no arrow and no false 'no matching row'");
+check(!(await page.evaluate(() => JSON.stringify(window.__CALLS__).includes("•"))), "on: the dots are never looked up");
 
 await browser.close();

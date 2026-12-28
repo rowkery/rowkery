@@ -266,10 +266,10 @@ export function useRowEdits(o: Options) {
 
   /** The picker: rows of the referenced table whose key or text columns hold the query. */
   const searchKey = useCallback(async (col: number, query: string): Promise<KeyChoice[]> => {
-    const { windowId, findTable, hiddenIn, engine: eng, tab: t } = optsRef.current;
+    const { windowId, findTable, engine: eng, tab: t } = optsRef.current;
     const fk = editors[col]?.fk;
     if (!fk || !t) return [];
-    const hidden = hiddenIn(fk.schema, fk.table);
+    const hidden = o.hiddenIn(fk.schema, fk.table);
     // The key itself is hidden: a list of it has nothing to show.
     if (hidden?.has(fk.column)) return [];
     const ref = findTable(fk.schema, fk.table);
@@ -301,7 +301,7 @@ export function useRowEdits(o: Options) {
       out.push({ value: row[at], label: label ? `${res.rows.text(r, at)} · ${label}` : res.rows.text(r, at) });
     }
     return out;
-  }, [editors]);
+  }, [editors, o.hiddenIn]);
 
   // Bumps with every new buffer: rows redraw their marks.
   const versions = useRef<{ buffer: EditBuffer | null; n: number }>({ buffer: null, n: 0 });

@@ -171,6 +171,8 @@ function TextEditor({ editor, initial, style, onStage, onKeep, onCancel, onBlurD
     ref.current?.focus({ preventScroll: true });
     ref.current?.select();
   }, []);
+  // Presenting went on: the names listed before it go at once.
+  useEffect(() => setFound([]), [searchKey]);
   // The foreign key picker searches as the text settles.
   useEffect(() => {
     if (!searchKey) return;

@@ -19,6 +19,11 @@ test("any other result matches a column name marked anywhere in the database", (
   assert.deepEqual([...markedNames(marks, null)].sort(), ["card", "email", "phone", "secret"]);
 });
 
+test("a foreign key's spelling of the table matches in any case", () => {
+  assert.deepEqual([...markedNames(marks, { schema: "public", name: "Orders" })], []);
+  assert.deepEqual([...markedNames(marks, { schema: "public", name: "Orders" }, true)], ["card"]);
+});
+
 test("names are read as the MCP server reads them: schema to the first dot, column from the last", () => {
   assert.deepEqual([...markedNames(marks, { schema: "my", name: "schema.t" })], ["secret"]);
   assert.deepEqual([...markedNames(["nodots", "a.b", ".t.c", "s.t."], null)], []);
