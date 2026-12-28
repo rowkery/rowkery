@@ -7232,3 +7232,4 @@ fn postgres_apply_changes_stops_when_a_cascade_reaches_other_tables() {
 
 #[cfg(feature = "mysql-integration")]
 mod mysql;
+mod recording;
