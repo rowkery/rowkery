@@ -85,6 +85,8 @@ export interface CommandState {
   writeHeld?: boolean;
   /** The grid's selected cell holds a single-column foreign key (not NULL) of a table tab's rows. */
   cellFollowable?: boolean;
+  /** The shown rows carry marks of what moved since the last run. */
+  changesMarked?: boolean;
   /** ⌘K Hide tips was used (Tips.ts). */
   tipsHidden?: boolean;
   /** The appearance setting (theme.ts): Auto follows the system. */
@@ -302,6 +304,12 @@ const zoneCommands = (): Command[] => [
     chord: { mac: "Space" },
     synonyms: ["row", "preview", "inspect"],
     canRun: (s) => s.hasRows && s.resultsView === "data",
+  },
+  {
+    id: "next-change",
+    title: "Next change since the last run",
+    synonyms: ["diff", "moved", "new rows", "rerun"],
+    canRun: (s) => !!s.changesMarked && s.resultsView === "data",
   },
   {
     id: "edit-cell",

@@ -3,6 +3,7 @@ import type { EditBuffer } from "./editBuffer";
 import type { FilterChip } from "./filterChips";
 import type { HistoryEntry as NavEntry } from "./history";
 import type { StatementResult } from "./StatementList";
+import type { RerunMarks, RunRows } from "./rerun";
 import type { SortKey } from "./tableSort";
 import type { QueryResultDto, SafetyHold } from "./types";
 
@@ -149,6 +150,12 @@ export interface TabRun {
   plan?: { plan: QueryPlan; sql: string; elapsedMs: number } | null;
   /** The running query's rows are arriving; `result` holds them so far. */
   streaming: boolean;
+  /** `result` is what arrived of a run that hasn't finished, or never did: nothing to compare a later one with. */
+  partial?: boolean;
+  /** What moved since the same SQL last ran (rerun.ts), until the next run. */
+  moved: RerunMarks | null;
+  /** That last result, kept only while pages still to load below can meet its rows. */
+  last: RunRows | null;
   /** Counts runs (not appended pages): a new one scrolls the grid to the top. */
   runNo?: number;
   /**
@@ -184,6 +191,8 @@ export const IDLE_RUN: TabRun = {
   outcome: null,
   elapsedMs: null,
   held: null,
+  moved: null,
+  last: null,
 };
 
 /** Lowest "Query N" not already open, so closing tabs never yields duplicates. */

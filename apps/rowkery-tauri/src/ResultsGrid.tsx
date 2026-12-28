@@ -29,6 +29,7 @@ import { rowToJson, type QuickLookLinks } from "./QuickLook";
 import { binEdge, columnProfiles, profileCaption, profileSample } from "./columnProfile";
 import { chipLiteral, readsAsNull } from "./filterChips";
 import { ResultRows, useResultRows, valueText } from "./resultStore";
+import { nextMark, shownChanges, type RerunMarks } from "./rerun";
 import type { SortKey } from "./tableSort";
 import { ProfileBar } from "./GridProfileBar";
 import { Row, type ColumnLooks } from "./GridRow";
@@ -158,6 +159,10 @@ interface Props {
   markedColumns?: ReadonlySet<string> | null;
   /** Presenting: these columns' cells show dots (Copy still copies the value). */
   hiddenColumns?: ReadonlySet<string> | null;
+  /** What moved since the same SQL last ran; only while its rows are the ones shown. */
+  moved?: RerunMarks | null;
+  /** Bumped to step to the next change (the bar's count, ⌘K). */
+  nextChangeAsk?: number;
   /** Header menu: Mark as sensitive / Unmark sensitive. */
   onMarkColumn?: (column: string, marked: boolean) => void;
 }
@@ -248,6 +253,8 @@ function ResultsGridView({
   onStructure,
   markedColumns,
   hiddenColumns,
+  moved,
+  nextChangeAsk,
   onMarkColumn,
 }: Props) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -701,9 +708,12 @@ function ResultsGridView({
   const widthTipCol = widthTip ? columns.findIndex((c) => c.name === widthTip.anchor) : -1;
 
   const revealCell = useCallback(
-    (pos: CellPos) => {
-      rowVirtualizer.scrollToIndex(pos.row, { align: "auto" });
+    (pos: CellPos, centre = false) => {
       const el = parentRef.current;
+      // A jump lands mid-sheet, clear of the header and the key strip; a row already well in view stays put.
+      const top = insertsHeight + pos.row * ROW_HEIGHT;
+      const inView = !!el && top >= el.scrollTop && top + 3 * ROW_HEIGHT <= el.scrollTop + el.clientHeight - HEADER_HEIGHT;
+      if (!centre || !inView) rowVirtualizer.scrollToIndex(pos.row, { align: centre ? "center" : "auto" });
       if (!el) return;
       const left = colOffsets[pos.col] ?? 0;
       const right = left + (widths[pos.col] ?? 0);
@@ -713,8 +723,21 @@ function ResultsGridView({
         el.scrollLeft = right - el.clientWidth;
       }
     },
-    [rowVirtualizer, colOffsets, widths, gutterWidth],
+    [rowVirtualizer, colOffsets, widths, gutterWidth, insertsHeight],
   );
+
+  // The bar's "3 changed", or ⌘K Next change: the ring steps to the next one.
+  const changeSeen = useRef(nextChangeAsk);
+  useEffect(() => {
+    if (nextChangeAsk === changeSeen.current) return;
+    changeSeen.current = nextChangeAsk;
+    const at = moved && nextMark(moved, rows, looks.hidden, selected);
+    if (!at) return;
+    setSel(single(at));
+    revealCell(at, true);
+    parentRef.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextChangeAsk]);
 
   /** Cell under a viewport point, clamped to the grid (the pointer can leave it mid-drag). */
   const cellAt = useCallback(
@@ -1142,6 +1165,7 @@ function ResultsGridView({
       rowCount,
       column: columns[selected.col]?.name,
       edit: editing?.rowState(r),
+      was: moved ? shownChanges(moved, rows.sourceRow(r), looks.hidden) : undefined,
       prev: () => qlMove.current(-1),
       next: () => qlMove.current(1),
       close: () => {
@@ -1154,7 +1178,7 @@ function ResultsGridView({
         : undefined,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qlRow, selected?.row, selected?.col, rowCount, columns, editing]);
+  }, [qlRow, selected?.row, selected?.col, rowCount, columns, editing, moved]);
   useEffect(() => () => onQuickLookRef.current?.(null), []);
 
   if (result?.cancelled) {
@@ -1546,6 +1570,8 @@ function ResultsGridView({
                   ariaRow0={preview.length + inserts.length + 2}
                   activeId={selected?.row === r ? activeId : undefined}
                   looked={!!qlRow && selected?.row === r}
+                  was={moved?.changed.get(rows.sourceRow(r))}
+                  fresh={moved?.added.has(rows.sourceRow(r))}
                 />
               );
             })}

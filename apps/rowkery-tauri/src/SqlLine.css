@@ -469,6 +469,11 @@
   color: var(--mute);
 }
 
+/* What moved since the last run, ahead of the count. */
+.sql-line-count [data-moved-count] {
+  margin-right: 12px;
+}
+
 /* "312 of 36,152 rows": the shown rows are the number that matters. */
 .sql-line-count b {
   font-weight: 500;

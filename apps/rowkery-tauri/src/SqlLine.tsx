@@ -40,6 +40,8 @@ interface SqlLineProps {
   onCancelCount: () => void;
   hasMore: boolean;
   elapsedMs: number | null;
+  /** What moved since the last run ("3 changed · 1 new"), before the count. */
+  moved?: ReactNode;
   /** A selected block: count · sum · avg in place of the row count. */
   stats: SelectionStats | null;
   /** The right end while a page runs (Running · 1.2 s · Cancel). */
@@ -355,6 +357,7 @@ export function SqlLine(p: SqlLineProps) {
               ) : (
                 count && (
                   <span className="sql-line-count">
+                    {!p.stats && p.moved}
                     {count}
                     {p.elapsedMs !== null && !p.stats && <span className="sql-line-ms"> · {formatMs(p.elapsedMs)}</span>}
                   </span>

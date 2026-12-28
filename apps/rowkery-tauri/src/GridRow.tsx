@@ -1,6 +1,7 @@
 import { memo } from "react";
-import { CELL_SHOWN_CHARS, CELL_TITLE_CHARS, clipText } from "./gridLayout";
+import { CELL_SHOWN_CHARS, CELL_TITLE_CHARS, clipText, fitsBeside } from "./gridLayout";
 import { HIDDEN_TEXT } from "./presenting";
+import { oldText } from "./rerun";
 import { valueText, type ResultRows } from "./resultStore";
 import type { RowEditState } from "./gridTypes";
 import type { Column, Value } from "./types";
@@ -10,6 +11,9 @@ const TIMESTAMP_PARTS = /^(\d{4}-\d{2}-\d{2})([ T])(\d{2}:\d{2}:\d{2})(.*)$/;
 
 /** Rows past this one enter together, so a tall window doesn't wait; REVEAL_MS in ResultsGrid.tsx must outlast the last delay. */
 const REVEAL_ROWS = 24;
+
+/** As wide as the NULL chip: its text and its padding. */
+const NULL_CHIP = "NULL ";
 
 /** Timestamps read by their time: the date and fraction are dimmed. */
 function TimestampText({ text }: { text: string }) {
@@ -66,6 +70,10 @@ interface RowProps {
   activeId?: string;
   /** Quick Look shows this row: it takes the accent wash. */
   looked?: boolean;
+  /** Cells that changed since the last run, by column: the old text, null for NULL. */
+  was?: ReadonlyMap<number, string | null>;
+  /** The row wasn't in the last run. */
+  fresh?: boolean;
 }
 
 /**
@@ -95,6 +103,8 @@ export const Row = memo(function Row({
   ariaRow0,
   activeId,
   looked,
+  was,
+  fresh,
 }: RowProps) {
   const cells = [];
   for (let ci = c0; ci <= c1; ci++) {
@@ -113,6 +123,14 @@ export const Row = memo(function Row({
     if (find) cls += find === "current" ? " rg-find rg-find-current" : " rg-find";
     const hidden = looks.hidden[ci];
     if (hidden) cls += " rg-cell-hidden";
+    const moved = !hidden && !staged && !!was?.has(ci);
+    const old = moved ? oldText(was!.get(ci)!) : "";
+    if (moved) cls += " rg-cell-moved";
+    // A number keeps its right edge: the old one goes before it, whole or not at all.
+    const before = looks.numeric[ci] || rows.isNumber(r, ci);
+    const beside = moved && fitsBeside(isNull ? NULL_CHIP : text, old, widths[ci], !before) && (
+      <s className="rg-was" data-was>{clipText(old, CELL_TITLE_CHARS)}</s>
+    );
     cells.push(
       <div
         key={`${ci}:${columns[ci].name}`}
@@ -120,8 +138,10 @@ export const Row = memo(function Row({
         role="gridcell"
         aria-colindex={ci + 2}
         aria-selected={sel || active}
+        aria-label={moved ? `${isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}, was ${clipText(old, CELL_TITLE_CHARS)}` : undefined}
         data-col={ci}
         data-edited={staged ? "" : undefined}
+        data-moved={moved ? "" : undefined}
         data-active={active ? "" : undefined}
         data-selected={sel ? "" : undefined}
         data-find={find}
@@ -129,9 +149,10 @@ export const Row = memo(function Row({
         style={{ width: widths[ci] }}
         data-hidden={hidden ? "" : undefined}
         title={
-          hidden ? undefined : staged ? `Was ${wasText(staged.was)} · Esc reverts` : isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)
+          hidden ? undefined : staged ? `Was ${wasText(staged.was)} · Esc reverts` : `${isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}${moved ? `\nWas ${clipText(old, CELL_TITLE_CHARS)}` : ""}`
         }
       >
+        {before && beside}
         {hidden ? (
           HIDDEN_TEXT
         ) : isNull ? (
@@ -141,6 +162,7 @@ export const Row = memo(function Row({
         ) : (
           clipText(text, CELL_SHOWN_CHARS)
         )}
+        {!before && beside}
       </div>,
     );
   }
@@ -152,7 +174,8 @@ export const Row = memo(function Row({
       data-mark={edit?.mark}
       className={`rg-row${r % 2 ? " rg-odd" : ""}${activeCol >= 0 && !multi ? " rg-row-active" : ""}${
         selC0 >= 0 ? " rg-row-sel" : ""
-      }${edit ? ` rg-row-${edit.mark}` : ""}${looked ? " rg-row-looked" : ""}`}
+      }${edit ? ` rg-row-${edit.mark}` : ""}${fresh ? " rg-row-new" : ""}${looked ? " rg-row-looked" : ""}`}
+      data-new={fresh ? "" : undefined}
       data-looked={looked ? "" : undefined}
       style={{
         transform: `translateY(${start}px)`,
@@ -160,7 +183,14 @@ export const Row = memo(function Row({
         ["--i" as string]: Math.min(r, REVEAL_ROWS),
       }}
     >
-      <div data-testid="rg-gutter" className="rg-gutter" role="rowheader" aria-colindex={1} style={{ width: gutterWidth }}>
+      <div
+        data-testid="rg-gutter"
+        className="rg-gutter"
+        role="rowheader"
+        aria-colindex={1}
+        title={fresh ? "Not in the last run" : undefined}
+        style={{ width: gutterWidth }}
+      >
         {edit && <i className="rg-mark-dot" />}
         {r + 1}
       </div>

@@ -26,6 +26,8 @@ export interface QuickLookView {
   rowCount: number;
   column?: string;
   edit?: RowEditState;
+  /** Changed since the last run, by column index: the old text, null for NULL. */
+  was?: ReadonlyMap<number, string | null>;
   prev: () => void;
   next: () => void;
   close: () => void;

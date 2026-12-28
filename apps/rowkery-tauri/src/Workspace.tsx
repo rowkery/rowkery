@@ -187,6 +187,7 @@ import { nearestName, positionToOffset, quotedName, tokenAt } from "./queryError
 import { EMPTY_HISTORY, goHistory, historyLabel, pushHistory, type History as NavHistory } from "./history";
 import { moveItem, useTabReorder } from "./tabReorder";
 import { setThemeSetting, useTheme, type ThemeSetting } from "./theme";
+import { RERUN_MAX_CELLS, comparable, rerunMarks, rerunSummary, sqlCut, type Cut, type RunRows } from "./rerun";
 import { connectionLine, markedNames, presentingOn, setPresenting, usePresenting } from "./presenting";
 import { withMasked } from "./mcpAccess";
 import type {
@@ -2400,6 +2401,25 @@ export function Workspace({
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
 
+  /**
+   * What moved since `last`, for the run that landed as `now` (rerun.ts). A
+   * big pair's marks follow a moment later, if its rows are still shown.
+   */
+  const movedSince = (tabId: number, last: RunRows | null, now: RunRows, tableKey: string | null, hasMore: boolean): Partial<TabRun> => {
+    const key = tableKey ? findTable(schemaTreeRef.current, tableKey)?.table.primary_key : undefined;
+    if (!last || !key?.length || !comparable(last, now)) return { moved: null, last: null };
+    const keep = hasMore && (last.rows.length > now.rows.length || !last.cut.tail) ? last : null;
+    const moved = rerunMarks(last, now, key);
+    if (!(moved instanceof Promise)) return { moved, last: keep };
+    // Pages may have landed below meanwhile, and their own marks with them.
+    void moved.then((found) =>
+      patchRun(tabId, (prev) =>
+        prev.result?.rows.startsWith(now.rows) && !prev.moved?.rows.startsWith(now.rows) ? { moved: found } : {},
+      ),
+    );
+    return { last: keep };
+  };
+
   /** The statement `runStatements` runs next, and where it starts in the editor. */
   const nextStatement = useRef<{ at: number | null } | null>(null);
 
@@ -2422,9 +2442,10 @@ export function Workspace({
     /**
      * A table tab's browse (from `runTable`): what the tab was (`key`) and
      * whether that is still what it wants when the answer lands. An outdated
-     * answer is dropped, never shown over a newer state.
+     * answer is dropped, never shown over a newer state. `again`: a refresh
+     * of the rows it shows, so what moved is marked.
      */
-    tableRun?: { key: string; tableKey: string; current: () => boolean },
+    tableRun?: { key: string; tableKey: string; current: () => boolean; again: boolean },
   ): Promise<RunEnd> => {
     const text = sqlText ?? sqlEditorRef.current?.getSqlToRun() ?? activeSql;
     // Set by `runStatements` for each statement it runs.
@@ -2448,6 +2469,20 @@ export function Workspace({
       if (ranges.length > 1 || cut)
         return runStatements(text, ranges, target && target.sql === text ? target.start : null, tabId);
     }
+    // The same SQL again: its last rows, to mark what moved.
+    const again = tableRun ? tableRun.again && !paging?.append : !part && runsRef.current[tabId]?.ranSql === text;
+    const cutOf = (rows: number, capped: boolean, more: boolean): Cut => {
+      const cut = tableRun ? { head: false, tail: more } : sqlCut(text, rows);
+      return { ...cut, tail: cut.tail || capped || atCap(rows) };
+    };
+    const lastRun = (): RunRows | null => {
+      const { result: was, partial, hasMore } = runsRef.current[tabId] ?? IDLE_RUN;
+      if (!again || !was || partial || was.error || was.cancelled) return null;
+      const { rows, columns } = was;
+      // Too big to compare: not kept while the new rows arrive.
+      return rows.length * columns.length > RERUN_MAX_CELLS ? null : { rows, columns, cut: cutOf(rows.length, !!was.capped, hasMore) };
+    };
+    const last = lastRun();
     const runStart = part ? part.at : target && target.sql === text ? target.start : null;
     patchRun(tabId, (prev) => ({
       error: null,
@@ -2488,7 +2523,7 @@ export function Workspace({
         : (partial: QueryResultDto) => {
               if (tableRun && !tableRun.current()) return;
               streamed = true;
-              patchRun(tabId, { result: partial, streaming: true });
+              patchRun(tabId, { result: partial, streaming: true, partial: true });
           };
       // Every connection, or the tab's own, is busy: the tab says it waits, rather than look stuck.
       const onWaiting = (waiting: WaitingFor | null) => {
@@ -2553,16 +2588,17 @@ export function Workspace({
             paging.page > 0 && res.row_count >= paging.page,
             (runsRef.current[tabId]?.result?.rows.length ?? 0) + res.rows.length,
           );
+          const run = runsRef.current[tabId];
+          const rows = run?.result ? ResultRows.concat(run.result.rows, res.rows) : res.rows;
           patchRun(tabId, (prev) => ({
             hasMore,
             result: prev.result
-              ? {
-                  ...prev.result,
-                  rows: ResultRows.concat(prev.result.rows, res.rows),
-                  row_count: prev.result.row_count + res.row_count,
-                  elapsed_ms: res.elapsed_ms,
-                }
+              ? { ...prev.result, rows, row_count: prev.result.row_count + res.row_count, elapsed_ms: res.elapsed_ms }
               : res,
+            // The page's rows are compared too, with the ones loaded before the refresh.
+            ...(run?.last
+              ? movedSince(tabId, run.last, { rows, columns: res.columns, cut: cutOf(rows.length, !!res.capped, hasMore) }, run.tableKey, hasMore)
+              : {}),
           }));
         } else if (res.error) flash(res.error);
       } else {
@@ -2570,16 +2606,23 @@ export function Workspace({
         if (answered && !paging && !streamed) markReveal(res);
         const patch: Partial<TabRun> = {
           result: res,
+          partial: false,
           hasMore: capAt(
             !!paging && paging.page > 0 && answered && res.row_count >= paging.page,
             res.rows.length,
           ),
           ranSql: browse ? undefined : text,
+          moved: null,
+          last: null,
         };
         // A table tab names its table; a query's own SQL says which it read.
         // A failed or cancelled run keeps what the tab showed before.
         if (tableKey !== undefined) patch.tableKey = tableKey;
         else if (answered) patch.tableKey = readTableKey(text);
+        if (answered && last) {
+          const cut = cutOf(res.rows.length, !!res.capped, !!patch.hasMore);
+          Object.assign(patch, movedSince(tabId, last, { rows: res.rows, columns: res.columns, cut }, patch.tableKey ?? null, !!patch.hasMore));
+        }
         // The server pointed at a token: underline it, put the caret there,
         // and find the name it probably meant.
         if (res.error && !res.cancelled && res.error_position && runStart !== null) {
@@ -2896,7 +2939,8 @@ export function Workspace({
   const queued = useRef(new Map<number, QueryTab>());
   /** What each table tab's rows were loaded for (`runKey`). */
   const shownKey = useRef<Record<number, string>>({});
-  const runTable = async (tab: QueryTab, append = false): Promise<void> => {
+  /** `again`: a refresh of the rows shown, so what moved since is marked. */
+  const runTable = async (tab: QueryTab, append = false, again = false): Promise<void> => {
     if (!activeConnection || !tab.tableKey || !tab.table) return;
     // Its table isn't here: it holds edits for where it is (`AwayEdits` says so).
     if (heldForEdits(tab)) return;
@@ -2935,7 +2979,7 @@ export function Workspace({
           table: tab.table,
           ...browseOptions(tab, append),
         },
-        { key, tableKey: tab.tableKey, current },
+        { key, tableKey: tab.tableKey, current, again: again && shownKey.current[tab.id] === key },
       );
       ran = current();
       if (ran && !append) shownKey.current[tab.id] = key;
@@ -3463,6 +3507,31 @@ export function Workspace({
     () => (result && activeClientSort?.length && !result.error ? sortResult(result, activeClientSort) : result),
     [result, activeClientSort],
   );
+  /** What moved since the last run, while its rows are the ones shown (sorted here or not). */
+  const shownRows = shownResult?.rows.source;
+  const moved =
+    activeRun.moved && shownRows?.startsWith(activeRun.moved.rows)
+      ? activeRun.moved
+      : null;
+  const movedText = useMemo(
+    () => (moved && result ? rerunSummary(moved, result.columns.map((c) => !!hiddenSet?.has(c.name))) : ""),
+    [moved, result, hiddenSet],
+  );
+  /** Bumped to step the grid to the next change. */
+  const [nextChangeAsk, setNextChangeAsk] = useState(0);
+  const movedSteps = !!moved && !!movedText && (moved.added.size > 0 || moved.changed.size > 0);
+  const movedTitle = `Since the last run${moved?.gone ? " · gone: no longer in the result" : ""}`;
+  const movedCount =
+    movedText &&
+    (movedSteps ? (
+      <button type="button" className="sql-line-link" data-moved-count title={`${movedTitle} · click for the next one`} onClick={() => runCommand("next-change")}>
+        {movedText}
+      </button>
+    ) : (
+      <span data-moved-count title={movedTitle}>
+        {movedText}
+      </span>
+    ));
   /** The panel's Table picker: best fit first, with how many of the file's fields each matches. */
   const importChoices = useMemo(() => {
     if (!importShown) return [];
@@ -3734,7 +3803,7 @@ export function Workspace({
       const { [activeTab.id]: _gone, ...rest } = prev;
       return rest;
     });
-    void runTable({ ...activeTab });
+    void runTable({ ...activeTab }, false, true);
   };
 
   const refreshRowsRef = useRef(refreshRows);
@@ -4026,6 +4095,7 @@ export function Workspace({
       theme: themeSetting,
       presenting,
       cellFollowable: !!keyCell && isTableTab && resultsView === "data",
+      changesMarked: movedSteps,
       rowsEditable: rowEdits.rowsEditable,
       cellEditable: rowEdits.cellEditable,
       cellNullable: rowEdits.cellNullable,
@@ -4067,6 +4137,7 @@ export function Workspace({
       connState,
       connections,
       keyCell,
+      movedSteps,
       rowEdits.rowsEditable,
       rowEdits.cellEditable,
       rowEdits.cellNullable,
@@ -4285,6 +4356,7 @@ export function Workspace({
     if (id === "history-back") return goHistoryBy(-1);
     if (id === "history-forward") return goHistoryBy(1);
     if (id === "quick-look") return setQuickLookAsk((n) => n + 1);
+    if (id === "next-change") return setNextChangeAsk((n) => n + 1);
     if (id === "window-controls") return void toggleNativeDecorations();
     if (id === "hide-tips") {
       hideTips();
@@ -4400,7 +4472,7 @@ export function Workspace({
       case "duplicate-row":
         return rowEdits.duplicateSelected();
       case "clear-results":
-        patchRun(activeTabId, { result: null, error: null, tableKey: null, outcome: null });
+        patchRun(activeTabId, { result: null, error: null, tableKey: null, outcome: null, moved: null, last: null });
         return;
     }
   };
@@ -4833,6 +4905,7 @@ export function Workspace({
               hasMore={activeRun.hasMore}
               elapsedMs={result?.elapsed_ms ?? null}
               stats={selStats}
+              moved={movedCount}
               running={runStartedAt !== null ? runningMeta : undefined}
               error={!!(result?.error && !result.cancelled) || !!activeRun.error}
               notice={notice}
@@ -5030,6 +5103,7 @@ export function Workspace({
               result &&
               result.columns.length > 0 && (
                 <span data-testid="card-meta" className="card-meta">
+                  {movedCount}
                   <span className="conn-dot connected" />
                   <b>{`${result.row_count.toLocaleString()} ${result.row_count === 1 ? "row" : "rows"}`}</b>
                   {formatMs(result.elapsed_ms)}
@@ -5181,6 +5255,8 @@ export function Workspace({
                     onStructure={isTableTab && activeTable ? showStructure : undefined}
                     markedColumns={markedSet}
                     hiddenColumns={hiddenSet}
+                    moved={moved}
+                    nextChangeAsk={nextChangeAsk}
                     onMarkColumn={markTable ? markColumn : undefined}
                     tableName={resultTable?.name}
                     quickLookLinks={quickLookLinks}
@@ -5321,6 +5397,7 @@ export function Workspace({
               links={quickLookLinks}
               column={qlView.column}
               edit={qlView.edit}
+              was={qlView.was}
               onPrev={qlView.prev}
               onNext={qlView.next}
               onClose={qlView.close}

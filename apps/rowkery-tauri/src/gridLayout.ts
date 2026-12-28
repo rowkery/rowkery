@@ -70,6 +70,27 @@ function cellChar(): number {
   return cellCharPx;
 }
 
+/** A cell's text as wide as the grid prints it. */
+function cellTextWidth(value: string): number {
+  // Monospace: length × one advance, except wide characters (CJK, emoji), measured.
+  const charPx = cellChar();
+  return /[^\u0000-\u024f]/.test(value) ? (measureText(value, "cell") ?? value.length * 2 * charPx) : value.length * charPx;
+}
+
+/** Between a changed cell's new value and its old one. */
+const OLD_VALUE_GAP_PX = 9;
+
+/** An old value cut shorter than this, ellipsis and all, says too little. */
+const OLD_VALUE_MIN_CHARS = 4;
+
+/** Whether a cell `width` px wide holds its value whole and the old one beside it: whole too, or (`cut`) its start. */
+export function fitsBeside(value: string, old: string, width: number, cut: boolean): boolean {
+  if (value.length > WIDTH_MEASURED_CHARS) return false;
+  if (cut && old.length > OLD_VALUE_MIN_CHARS) old = old.slice(0, OLD_VALUE_MIN_CHARS);
+  if (old.length > WIDTH_MEASURED_CHARS) return false;
+  return cellTextWidth(value) + cellTextWidth(old) + OLD_VALUE_GAP_PX + CELL_PADDING_PX + 1 <= width;
+}
+
 export function initialWidths(
   columns: Column[],
   rows: ResultRows,
@@ -87,9 +108,7 @@ export function initialWidths(
         text = Math.max(text, 4 * charPx);
         continue;
       }
-      const value = clipText(rows.text(r, ci), WIDTH_MEASURED_CHARS);
-      // Monospace: length × one advance, except wide characters (CJK, emoji), measured.
-      const width = /[^\u0000-\u024f]/.test(value) ? (measureText(value, "cell") ?? value.length * 2 * charPx) : value.length * charPx;
+      const width = cellTextWidth(clipText(rows.text(r, ci), WIDTH_MEASURED_CHARS));
       if (width > text) text = width;
     }
     const icon = keys && (keys.pk.has(c.name) || keys.fk.has(c.name)) ? KEY_ICON_PX : 0;

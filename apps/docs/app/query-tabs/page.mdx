@@ -132,6 +132,27 @@ When a query reads exactly one table, the cell menu offers **Open as table tab**
 
 To copy or save results, see [Exporting and copying](/exporting-and-copying/). To see one row in full, see [Quick Look](/quick-look/).
 
+### Run it again, see what moved
+
+Run the same SQL again in the same tab, with <kbd>⌘R</kbd> or <kbd>⌘↵</kbd>, and the grid marks what moved since the last run:
+
+- A **changed cell** is washed orange, with the old value struck through beside the new one where there's room. Hover the cell for the whole old value, or open the row in [Quick Look](/quick-look/). Columns never change width for it.
+- A **new row** is washed green. It wasn't in the last run.
+- A row that's **gone** is only counted. It's no longer in the result, which with a `LIMIT` can also mean that it moved past the end.
+
+The count beside the rows sums it up, such as **3 changed · 1 new · 1 gone** (all in rows). Click it to go to the next change, or press <kbd>⌘K</kbd> and pick **Next change since the last run**. **No changes** means every row and value is the same. The marks stay until the next run, and sorting the grid keeps them.
+
+Rows are matched by the table's primary key. Nothing is marked when:
+
+- the query reads more than one table, or the result doesn't have all of the table's key columns
+- the SQL is different from the last run's, or it was one statement of several run together
+- the key is a binary value longer than 16 bytes
+- the two results hold more than 1,000,000 cells between them
+
+A query with a `LIMIT` shows only part of a table, so a row can come or go at the end just because others moved. Rowkery doesn't call that row new or gone. For the same reason the count can stay empty: it says nothing when it can't tell. Rowkery reads only the first 16 bytes and the length of a binary value into the grid, so a change further in isn't marked.
+
+[Table tabs](/table-tabs-and-filters/#what-moved-since-the-last-refresh) do the same when you refresh them.
+
 ### Clear results
 
 **Clear results** (**Query › Clear Results**, or the **…** menus) empties the shown tab's results and error, and leaves the SQL as it is.
