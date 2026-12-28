@@ -37,8 +37,8 @@ pub struct RecordedTable {
     /// More rows were removed than could be checked, on top of `more`.
     pub more_removed: bool,
     /// The most rows that may have been added and removed again without
-    /// being seen, from the server's counters (which also count writes
-    /// that were rolled back).
+    /// being seen, from the server's counters (which also count writes that
+    /// were rolled back, and those of the last seconds before and after).
     pub unseen: u64,
     /// Row security hides some rows from this login.
     pub row_security: bool,
@@ -59,7 +59,8 @@ pub enum TableState {
     Created,
     /// Dropped while recording; what it held isn't known.
     Dropped,
-    /// TRUNCATE ran: the rows it removed can't be listed.
+    /// TRUNCATE ran, or a rewrite that kept the columns' types: the rows it
+    /// held before can't be listed.
     Emptied,
     /// Rewritten (a column's type changed, say): old and new rows can't be
     /// told apart.

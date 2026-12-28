@@ -49,10 +49,19 @@ const LIVE_TIMEOUT: &str = "2s";
 const STOP_TIMEOUT: &str = "60s";
 /// Replaced or removed versions checked per table.
 const GONE_ROWS: usize = 50_000;
-/// How far below the snapshot's newest transaction to look for the writes
-/// of one that was open when recording started: its savepoints have
-/// numbers of their own that the snapshot doesn't name.
-const OPEN_BEFORE: i64 = 10_000;
+/// While recording, no further table is started on after this long: what is
+/// left waits for Stop.
+const LIVE_BUDGET: Duration = Duration::from_secs(3);
+/// The longest wait for a table another session has locked. Well under the
+/// second after which Postgres looks for deadlocks, so if a migration and a
+/// read ever wait on each other, it's the read that gives up.
+const LOCK_TIMEOUT: &str = "250ms";
+/// How far below the snapshot's newest transaction to look for savepoints
+/// of one still open: they have numbers of their own that the snapshot
+/// doesn't name.
+const OPEN_BEFORE: i64 = 50_000;
+/// The same, for the groups of transactions holding a row.
+const GROUPS_BEFORE: u32 = 1_000;
 /// Values longer than this come cut, with a hash of the whole.
 const LONG_VALUE: usize = 8_192;
 
@@ -67,6 +76,8 @@ struct Facts {
     shape: String,
     pages: i64,
     readable: bool,
+    /// Another session has it to itself, for a migration say.
+    locked: bool,
     row_security: bool,
     columns: Vec<RecordedColumn>,
     /// Places in `columns` of the primary key, else of a unique key that
@@ -131,19 +142,90 @@ struct Version {
     row: Vec<Option<String>>,
 }
 
+/// Starts a transaction that sees one moment, its first statement's.
+const AS_OF_NOW: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+/// Keeps the server from ending one that only waits.
+const NO_TIMEOUTS: &str = "SELECT set_config(name, '0', true) FROM pg_catalog.pg_settings
+     WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout')";
+
+/// Where tables are read as they were, and as they are. While recording both
+/// are the reading session, in a transaction for each read; from Stop on
+/// they are the two sessions that hold those moments.
+struct Sides<'a> {
+    old: &'a PostgresSession,
+    now: &'a PostgresSession,
+}
+
+impl Sides<'_> {
+    fn old(&self, snapshot: &str, look: Look) -> Side<'_> {
+        let begin = format!("{AS_OF_NOW}; SET TRANSACTION SNAPSHOT '{snapshot}'");
+        Side::new(&self.old.client, begin, look)
+    }
+
+    fn now(&self, look: Look) -> Side<'_> {
+        Side::new(&self.now.client, AS_OF_NOW.into(), look)
+    }
+}
+
+/// One session, and how a read on it begins and ends. Ending it lets go of
+/// its table locks: a rollback does, to a savepoint too, which keeps the
+/// moment the transaction around it holds.
+struct Side<'a> {
+    client: &'a Client,
+    begin: String,
+    end: &'static str,
+}
+
+impl<'a> Side<'a> {
+    fn new(client: &'a Client, begin: String, look: Look) -> Self {
+        let (begin, end, limit) = match look {
+            Look::Live => (begin, "ROLLBACK", LIVE_TIMEOUT),
+            _ => (
+                "SAVEPOINT rowkery_read".into(),
+                "ROLLBACK TO rowkery_read; RELEASE rowkery_read",
+                STOP_TIMEOUT,
+            ),
+        };
+        let limits = format!(
+            "SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'; SET LOCAL statement_timeout = '{limit}'"
+        );
+        Self {
+            client,
+            begin: format!("{begin}; {limits}"),
+            end,
+        }
+    }
+
+    /// Runs one read of several tables. On an error, which of them it was,
+    /// if it was one of them.
+    async fn read<T>(
+        &self,
+        work: impl AsyncFnOnce(&Client) -> Vec<Result<T, tokio_postgres::Error>>,
+    ) -> Result<Vec<T>, (Option<usize>, tokio_postgres::Error)> {
+        let failed = |e| (None, e);
+        self.client
+            .batch_execute(&self.begin)
+            .await
+            .map_err(failed)?;
+        let read = every(work(self.client).await);
+        self.client.batch_execute(self.end).await.map_err(failed)?;
+        read
+    }
+}
+
 pub struct Recorder {
     snapshot: String,
     /// The first transaction number the snapshot can't see.
     first: u32,
-    /// Versions written from here on are looked at.
-    from: u32,
-    /// Transactions open when recording started.
+    /// Transactions and savepoints open when recording started.
     open: String,
-    /// The next id for a group of transactions holding one row, at the start.
+    /// Groups of transactions holding a row are looked into from this id on.
     multi: u32,
     started: Instant,
     /// How far transaction numbers had got, and when that was seen.
     ticks: Vec<(u32, u64)>,
+    /// The last snapshot a tick saw, and when it was new.
+    seen: (String, Instant),
     counting: bool,
     base: HashMap<u32, Facts>,
     found: BTreeMap<u32, Found>,
@@ -162,18 +244,15 @@ impl Recorder {
         let base = facts(reader).await?;
         let failed = |e: tokio_postgres::Error| query_error(hold, &e);
         hold.client
-            .batch_execute(
-                "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
-                 SELECT set_config(name, '0', true) FROM pg_catalog.pg_settings
-                  WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout')",
-            )
+            .batch_execute(&format!("{AS_OF_NOW}; {NO_TIMEOUTS}"))
             .await
             .map_err(failed)?;
         let row = hold
             .client
             .query_one(
                 "SELECT pg_export_snapshot(), txid_current_snapshot()::text,
-                        mxid_age('1'::xid), current_setting('track_counts')::bool",
+                        mxid_age('1'::xid), mxid_age(d.datminmxid), current_setting('track_counts')::bool
+                   FROM pg_catalog.pg_database d WHERE d.datname = current_database()",
                 &[],
             )
             .await
@@ -186,30 +265,38 @@ impl Recorder {
                 "Unexpected snapshot from the server: {seen}"
             )));
         };
-        let from = if next - oldest <= OPEN_BEFORE {
-            oldest
-        } else {
-            next
-        };
-        let open: Vec<String> = parts
+        let mut open: HashSet<u32> = parts
             .next()
             .unwrap_or_default()
             .split(',')
             .filter_map(|x| x.parse::<i64>().ok())
-            .map(|x| (x as u32).to_string())
+            .map(|x| x as u32)
             .collect();
+        // The next group id. With a transaction open, a row it holds may be
+        // in an older group; ones the server has forgotten can't be asked for.
+        let mut multi = (row.get::<_, i32>(2) as u32).wrapping_add(1);
+        if !open.is_empty() {
+            let savepoints = "SELECT x FROM generate_series($1::int8, $2::int8 - 1) x
+                               WHERE txid_status(x) = 'in progress'";
+            let from = oldest.max(next - OPEN_BEFORE);
+            let rows = hold.client.query(savepoints, &[&from, &next]).await;
+            let rows = rows.map_err(failed)?;
+            open.extend(rows.iter().map(|r| r.get::<_, i64>(0) as u32));
+            multi = multi.wrapping_sub(GROUPS_BEFORE.min(row.get::<_, i32>(3).max(0) as u32));
+        }
+        let open: Vec<String> = open.iter().map(u32::to_string).collect();
         Ok(Self {
             snapshot: row.get(0),
             first: next as u32,
-            from: from as u32,
             open: open.join(","),
-            multi: (row.get::<_, i32>(2) as u32).wrapping_add(1),
+            multi,
             started: Instant::now(),
             ticks: vec![(next as u32, 0)],
-            counting: row.get(3),
+            counting: row.get(4),
             base,
             found: BTreeMap::new(),
             read_at_stop: HashSet::new(),
+            seen: (seen, Instant::now()),
         })
     }
 
@@ -218,44 +305,80 @@ impl Recorder {
         self.started.elapsed()
     }
 
-    /// Since a transaction number was last seen taken: any write to any
-    /// database of the server.
+    /// Since a transaction that writes was last seen to begin or end, in
+    /// any database of the server.
     pub fn quiet_for(&self) -> Duration {
-        let last = self.ticks.last().map_or(0, |t| t.1);
-        self.elapsed().saturating_sub(Duration::from_millis(last))
+        self.seen.1.elapsed()
     }
 
     /// Notes how far transaction numbers have got, so each write can be
-    /// timed; true when they moved.
+    /// timed; true when a transaction began or ended since the last tick.
     pub async fn tick(&mut self, reader: &PostgresSession) -> Result<bool, DriverError> {
+        let sql = "SELECT s::text, txid_snapshot_xmax(s) FROM txid_current_snapshot() s";
         let row = reader
             .client
-            .query_one("SELECT txid_snapshot_xmax(txid_current_snapshot())", &[])
+            .query_one(sql, &[])
             .await
             .map_err(|e| query_error(reader, &e))?;
-        let next = row.get::<_, i64>(0) as u32;
-        if self.ticks.last().is_some_and(|t| t.0 == next) {
+        let (seen, next): (String, i64) = (row.get(0), row.get(1));
+        if self.seen.0 == seen {
             return Ok(false);
         }
-        self.ticks.push((next, self.elapsed().as_millis() as u64));
+        self.seen = (seen, Instant::now());
+        if self.ticks.last().is_none_or(|t| t.0 != next as u32) {
+            let at_ms = self.elapsed().as_millis() as u64;
+            self.ticks.push((next as u32, at_ms));
+        }
         Ok(true)
     }
 
     /// Reads the small tables, and those the counters say were written to.
+    /// It may be dropped halfway: `finish` starts clean.
     pub async fn look(&mut self, reader: &PostgresSession) -> Result<(), DriverError> {
-        self.pass(reader, Look::Live).await
+        let sides = Sides {
+            old: reader,
+            now: reader,
+        };
+        self.pass(&sides, Look::Live).await
     }
 
     /// The read at Stop: every table but the big ones whose counters didn't
-    /// move.
-    pub async fn finish(&mut self, reader: &PostgresSession) -> Result<(), DriverError> {
-        self.pass(reader, Look::Stop).await
+    /// move, as of this moment. From here on `reader` holds that moment as
+    /// `hold` holds the start, so nothing written later is reported.
+    pub async fn finish(
+        &mut self,
+        hold: &PostgresSession,
+        reader: &PostgresSession,
+    ) -> Result<(), DriverError> {
+        let failed = |e: tokio_postgres::Error| query_error(reader, &e);
+        // A look dropped halfway left its transaction open.
+        let _ = reader.client.batch_execute("ROLLBACK").await;
+        self.tick(reader).await?;
+        reader
+            .client
+            .batch_execute(&format!("{AS_OF_NOW}; {NO_TIMEOUTS}"))
+            .await
+            .map_err(failed)?;
+        let sides = Sides {
+            old: hold,
+            now: reader,
+        };
+        self.pass(&sides, Look::Stop).await
     }
 
-    /// [`COUNTERS_LAG`] after the last write: reads the big tables whose
-    /// counters moved only now, and counts what no look caught.
-    pub async fn finish_late(&mut self, reader: &PostgresSession) -> Result<(), DriverError> {
-        self.pass(reader, Look::Late).await
+    /// [`COUNTERS_LAG`] after the last write, with the sessions as `finish`
+    /// left them: reads the big tables whose counters moved only now, and
+    /// counts what no look caught.
+    pub async fn finish_late(
+        &mut self,
+        hold: &PostgresSession,
+        reader: &PostgresSession,
+    ) -> Result<(), DriverError> {
+        let sides = Sides {
+            old: hold,
+            now: reader,
+        };
+        self.pass(&sides, Look::Late).await
     }
 
     /// What was found so far.
@@ -265,6 +388,7 @@ impl Recorder {
         for found in self.found.values() {
             let quiet = matches!(found.state, TableState::Compared | TableState::Created)
                 && found.unseen == 0
+                && found.more == 0
                 && !found.more_removed;
             if quiet && found.changes.is_empty() {
                 continue;
@@ -289,8 +413,9 @@ impl Recorder {
         report(tables, changes)
     }
 
-    async fn pass(&mut self, reader: &PostgresSession, look: Look) -> Result<(), DriverError> {
-        let now = facts(reader).await?;
+    async fn pass(&mut self, sides: &Sides<'_>, look: Look) -> Result<(), DriverError> {
+        let from = Instant::now();
+        let now = facts(sides.now).await?;
         for (oid, was) in &self.base {
             if !now.contains_key(oid) {
                 let found = self
@@ -306,14 +431,22 @@ impl Recorder {
 
         let mut chosen = self.choose(&now, look);
         while !chosen.is_empty() {
+            if look == Look::Live && from.elapsed() > LIVE_BUDGET {
+                for oid in chosen {
+                    self.at_stop(oid, &now[&oid]);
+                }
+                break;
+            }
             let mut pages = 0;
+            let alone = now[&chosen[0]].locked;
             let fits = |oid: &&u32| {
                 pages += now[*oid].pages;
-                pages <= CHUNK_PAGES
+                pages <= CHUNK_PAGES && !now[*oid].locked
             };
             let n = chosen.iter().take(CHUNK_TABLES).take_while(fits).count();
-            let chunk: Vec<u32> = chosen.drain(..n.max(1)).collect();
-            self.read_chunk(reader, &now, chunk, look).await?;
+            let n = if alone { 1 } else { n.max(1) };
+            let chunk: Vec<u32> = chosen.drain(..n).collect();
+            self.read_chunk(sides, &now, chunk, look).await?;
         }
         if look != Look::Live {
             self.count_unseen(&now);
@@ -327,10 +460,23 @@ impl Recorder {
         base.is_none_or(|b| b.counts != now.counts || b.file != now.file)
     }
 
-    /// The tables to read, smallest first.
+    /// Says why a table isn't read, keeping what was found in it before.
+    fn mark(&mut self, oid: u32, facts: &Facts, state: TableState) {
+        let new = || Found::new(facts.clone(), state.clone());
+        self.found.entry(oid).or_insert_with(new).state = state.clone();
+    }
+
+    /// A table left for Stop, if it was written to.
+    fn at_stop(&mut self, oid: u32, facts: &Facts) {
+        if self.moved(oid, facts) {
+            self.mark(oid, facts, TableState::AtStop);
+        }
+    }
+
+    /// The tables to read, smallest first and locked ones last.
     fn choose(&mut self, now: &HashMap<u32, Facts>, look: Look) -> Vec<u32> {
         let mut all: Vec<(&u32, &Facts)> = now.iter().collect();
-        all.sort_by_key(|(oid, f)| (f.pages, **oid));
+        all.sort_by_key(|(oid, f)| (f.locked, f.pages, **oid));
         let always = match look {
             Look::Live => LIVE_PAGES,
             Look::Stop => STOP_PAGES,
@@ -345,22 +491,16 @@ impl Recorder {
             if !(moved || small || (!self.counting && look == Look::Stop)) {
                 continue;
             }
-            let skipped = if !facts.readable {
-                Some(TableState::Unread {
-                    message: "Your login can't read this table".into(),
-                })
-            } else if look == Look::Live && !small && facts.pages > LIVE_TABLE_PAGES {
-                Some(TableState::AtStop)
-            } else {
-                None
-            };
-            match skipped {
-                Some(state) if moved => {
-                    self.found.insert(*oid, Found::new(facts.clone(), state));
+            let too_big = !small && facts.pages > LIVE_TABLE_PAGES;
+            if !facts.readable {
+                if moved {
+                    let message = "Your login can't read this table".into();
+                    self.mark(*oid, facts, TableState::Unread { message });
                 }
-                Some(_) => {}
-                None if look == Look::Late && self.read_at_stop.contains(oid) => {}
-                None => chosen.push(*oid),
+            } else if look == Look::Live && (too_big || facts.locked) {
+                self.at_stop(*oid, facts);
+            } else if look != Look::Late || !self.read_at_stop.contains(oid) {
+                chosen.push(*oid);
             }
         }
         chosen
@@ -370,13 +510,13 @@ impl Recorder {
     /// rest are read again without it.
     async fn read_chunk(
         &mut self,
-        reader: &PostgresSession,
+        sides: &Sides<'_>,
         now: &HashMap<u32, Facts>,
         mut chunk: Vec<u32>,
         look: Look,
     ) -> Result<(), DriverError> {
         while !chunk.is_empty() {
-            match self.compare_tables(reader, now, &chunk, look).await {
+            match self.compare_tables(sides, now, &chunk, look).await {
                 Ok(read) => {
                     for (oid, found) in chunk.into_iter().zip(read) {
                         self.keep(oid, found);
@@ -387,28 +527,19 @@ impl Recorder {
                     return Ok(());
                 }
                 Err((at, error)) => {
-                    let _ = reader.client.batch_execute("ROLLBACK").await;
-                    if reader.is_closed() {
-                        return Err(query_error(reader, &error));
-                    }
-                    let Some(at) = at else {
-                        return Err(query_error(reader, &error));
+                    let gone = sides.old.is_closed() || sides.now.is_closed();
+                    let Some(at) = at.filter(|_| !gone) else {
+                        return Err(query_error(sides.now, &error));
                     };
-                    let oid = chunk.remove(at);
                     // Too slow, locked, or changed under us: at Stop it's
                     // read again.
-                    let state = match look {
-                        Look::Live if !self.moved(oid, &now[&oid]) => continue,
-                        Look::Live => TableState::AtStop,
-                        _ => TableState::Unread {
-                            message: unread(reader, &error),
-                        },
-                    };
-                    match self.found.get_mut(&oid) {
-                        Some(found) => found.state = state,
-                        None => {
-                            self.found.insert(oid, Found::new(now[&oid].clone(), state));
-                        }
+                    let oid = chunk.remove(at);
+                    let facts = &now[&oid];
+                    if look == Look::Live {
+                        self.at_stop(oid, facts);
+                    } else {
+                        let message = unread(sides.now, &error);
+                        self.mark(oid, facts, TableState::Unread { message });
                     }
                 }
             }
@@ -475,60 +606,39 @@ impl Recorder {
         }
     }
 
-    /// Compares tables with how they were, in three short transactions: the
-    /// old versions replaced or removed, then the new ones, then what the
-    /// new ones were. On an error, which table it was.
+    /// Compares tables with how they were, letting go of their locks between
+    /// three short reads: the old versions replaced or removed, then the new
+    /// ones, then what the new ones were. On an error, which table it was.
     async fn compare_tables(
         &self,
-        reader: &PostgresSession,
+        sides: &Sides<'_>,
         now: &HashMap<u32, Facts>,
         chunk: &[u32],
         look: Look,
     ) -> Result<Vec<Found>, (Option<usize>, tokio_postgres::Error)> {
-        let client = &reader.client;
-        let limit = if look == Look::Live {
-            LIVE_TIMEOUT
-        } else {
-            STOP_TIMEOUT
-        };
-        let settings =
-            format!("SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '{limit}'");
-        let old_now = format!(
-            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
-             SET TRANSACTION SNAPSHOT '{}'; {settings}",
-            self.snapshot
-        );
-        let as_of_now = format!("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; {settings}");
         let tables: Vec<&Facts> = chunk.iter().map(|oid| &now[oid]).collect();
-
-        run(client, &old_now).await?;
-        let gone = every(
-            join_all(
-                chunk
-                    .iter()
-                    .zip(&tables)
-                    .map(|(oid, table)| self.gone(client, table, self.base.get(oid))),
-            )
-            .await,
-        )?;
-        run(client, "COMMIT").await?;
-
-        run(client, &as_of_now).await?;
-        let fresh = every(
-            join_all(tables.iter().zip(&gone).map(|(table, gone)| async {
-                match gone {
+        let (then, today) = (sides.old(&self.snapshot, look), sides.now(look));
+        let gone = then
+            .read(async |client| {
+                let each = chunk.iter().zip(&tables);
+                join_all(each.map(|(oid, table)| self.gone(client, table, self.base.get(oid))))
+                    .await
+            })
+            .await?;
+        let fresh = today
+            .read(async |client| {
+                let each = tables.iter().zip(&gone);
+                join_all(each.map(async |(table, (gone, state))| {
                     // Every row looks new, and none is known to be.
-                    (_, TableState::Rebuilt) => Ok((Vec::new(), 0, HashSet::new())),
-                    (gone, _) => {
-                        let (new, more) = self.fresh(client, table).await?;
-                        let there = still_there(client, table, gone).await?;
-                        Ok((new, more, there))
+                    if *state == TableState::Rebuilt {
+                        return Ok((Vec::new(), 0, HashSet::new()));
                     }
-                }
-            }))
-            .await,
-        )?;
-        run(client, "COMMIT").await?;
+                    let (new, more) = self.fresh(client, table).await?;
+                    Ok((new, more, still_there(client, table, gone).await?))
+                }))
+                .await
+            })
+            .await?;
 
         // Only rows that need their old values are read again.
         let mut wanted: Vec<Vec<Vec<String>>> = Vec::new();
@@ -542,17 +652,12 @@ impl Recorder {
             keys.extend(removed);
             wanted.push(keys);
         }
-        run(client, &old_now).await?;
-        let was = every(
-            join_all(
-                tables
-                    .iter()
-                    .zip(&wanted)
-                    .map(|(table, keys)| by_key(client, table, keys)),
-            )
-            .await,
-        )?;
-        run(client, "COMMIT").await?;
+        let was = then
+            .read(async |client| {
+                let each = tables.iter().zip(&wanted);
+                join_all(each.map(|(table, keys)| by_key(client, table, keys))).await
+            })
+            .await?;
 
         let read = tables.iter().zip(gone).zip(fresh).zip(was);
         Ok(read
@@ -728,7 +833,7 @@ impl Recorder {
 
     /// `column` holds a transaction the snapshot can't see.
     fn since(&self, column: &str) -> String {
-        let recent = format!("age({column}) BETWEEN 0 AND age('{}'::xid)", self.from);
+        let recent = format!("age({column}) BETWEEN 0 AND age('{}'::xid)", self.first);
         if self.open.is_empty() {
             recent
         } else {
@@ -795,7 +900,7 @@ async fn facts(session: &PostgresSession) -> Result<HashMap<u32, Facts>, DriverE
     const SQL: &str = r"
         SELECT c.oid, n.nspname::text, c.relname::text, c.relfilenode,
                greatest(c.relpages::int8, pg_stat_get_live_tuples(c.oid) / 50),
-               has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT'),
+               coalesce(has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT'), false),
                row_security_active(c.oid),
                a.names, a.types, a.numbers,
                concat_ws(',', c.relpersistence, c.relam, a.shape),
@@ -809,7 +914,8 @@ async fn facts(session: &PostgresSession) -> Result<HashMap<u32, Facts>, DriverE
                  ORDER BY i.indisprimary DESC, i.indnkeyatts, i.indexrelid LIMIT 1), '{}'),
                coalesce(pg_stat_get_tuples_inserted(c.oid), 0),
                coalesce(pg_stat_get_tuples_updated(c.oid), 0),
-               coalesce(pg_stat_get_tuples_deleted(c.oid), 0)
+               coalesce(pg_stat_get_tuples_deleted(c.oid), 0),
+               l.relation IS NOT NULL
           FROM pg_catalog.pg_class c
           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          CROSS JOIN LATERAL (
@@ -819,8 +925,17 @@ async fn facts(session: &PostgresSession) -> Result<HashMap<u32, Facts>, DriverE
                       string_agg(a.attnum || ':' || a.atttypid || ':' || a.atttypmod, ',' ORDER BY a.attnum) AS shape
                  FROM pg_catalog.pg_attribute a
                 WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) a
+          LEFT JOIN (SELECT DISTINCT k.relation FROM pg_catalog.pg_locks k
+                      WHERE k.locktype = 'relation' AND k.mode = 'AccessExclusiveLock' AND k.granted
+                        AND k.database = (SELECT d.oid FROM pg_catalog.pg_database d
+                                           WHERE d.datname = current_database())) l ON l.relation = c.oid
          WHERE c.relkind = 'r' AND c.relpersistence <> 't'
            AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'";
+    // Inside a transaction the counters would stay as first read.
+    let fresh = session
+        .client
+        .batch_execute("SELECT pg_stat_clear_snapshot()");
+    fresh.await.map_err(|e| query_error(session, &e))?;
     let rows = session
         .client
         .query(SQL, &[])
@@ -839,6 +954,7 @@ async fn facts(session: &PostgresSession) -> Result<HashMap<u32, Facts>, DriverE
             file: row.get(3),
             pages: row.get(4),
             readable: row.get(5),
+            locked: row.get(15),
             row_security: row.get(6),
             columns: columns
                 .map(|(name, type_name)| RecordedColumn { name, type_name })
@@ -962,10 +1078,6 @@ fn number(row: &Row, at: usize) -> u32 {
     row.get::<_, &str>(at).parse().unwrap_or_default()
 }
 
-async fn run(client: &Client, sql: &str) -> Result<(), (Option<usize>, tokio_postgres::Error)> {
-    client.batch_execute(sql).await.map_err(|e| (None, e))
-}
-
 /// All the results, or the error that failed the transaction and its place:
 /// the statements after it fail too, only for that.
 fn every<T>(
@@ -1010,6 +1122,7 @@ mod tests {
             shape: String::new(),
             pages,
             readable: true,
+            locked: false,
             row_security: false,
             columns: Vec::new(),
             key: Vec::new(),
@@ -1021,11 +1134,11 @@ mod tests {
         Recorder {
             snapshot: String::new(),
             first: 10,
-            from: 10,
             open: String::new(),
             multi: 1,
             started: Instant::now(),
             ticks: vec![(10, 0), (12, 200), (20, 900)],
+            seen: (String::new(), Instant::now()),
             counting: true,
             base: base.iter().cloned().collect(),
             found: BTreeMap::new(),
@@ -1066,6 +1179,27 @@ mod tests {
         // Without counters nothing can be left out.
         rec.counting = false;
         assert_eq!(rec.choose(&tables(&[]), Look::Stop), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn what_was_seen_stays_when_a_table_is_left_for_stop() {
+        let base: Vec<(u32, Facts)> = tables(&[]).into_iter().collect();
+        let mut rec = recorder(&base);
+        let mut seen = Found::new(table(10, 1), TableState::Compared);
+        let row = vec![Some("1".into())];
+        let added = rec.timed(11, 0, ChangeKind::Added, row, Vec::new());
+        seen.changes.push(added);
+        rec.found.insert(1, seen);
+        // It grew past the limit, then a migration took it.
+        let mut now = tables(&[1]);
+        now.get_mut(&1).expect("table").pages = LIVE_TABLE_PAGES + 1;
+        assert!(!rec.choose(&now, Look::Live).contains(&1));
+        assert_eq!(rec.found[&1].state, TableState::AtStop);
+        assert_eq!(rec.found[&1].changes.len(), 1);
+        let mut now = tables(&[2]);
+        now.get_mut(&2).expect("table").locked = true;
+        assert_eq!(rec.choose(&now, Look::Live), [1]);
+        assert_eq!(rec.choose(&now, Look::Stop), [1, 3, 2]);
     }
 
     #[test]
