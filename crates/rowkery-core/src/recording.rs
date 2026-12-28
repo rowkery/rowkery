@@ -330,7 +330,7 @@ mod tests {
         let changes = (0..TOTAL_ROWS as u64)
             .map(|i| {
                 let mut change = timed(i, (0, 0), "1");
-                change.change.row = some(&[&long; 4]);
+                change.change.row = some(&[long.as_str(); 4]);
                 change
             })
             .collect();
