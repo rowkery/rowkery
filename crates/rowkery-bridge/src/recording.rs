@@ -124,7 +124,7 @@ impl Recording {
         before: Option<Recording>,
         respond_to: oneshot::Sender<Result<(), String>>,
     ) -> Self {
-        let mut before = before.filter(Recording::is_done).map(Box::new);
+        let mut before = before.filter(Recording::settle).map(Box::new);
         if let Some(before) = &mut before {
             before.before = None;
         }
@@ -178,9 +178,17 @@ impl Recording {
         self.stop.notify_one();
     }
 
-    fn is_done(&self) -> bool {
-        let progress = self.progress.lock();
-        progress.is_ok_and(|p| p.begun && p.phase == RecordingPhase::Done)
+    /// Whether its rows can stay as they are. One that only waits for the
+    /// last counters stops waiting.
+    fn settle(&self) -> bool {
+        let Ok(mut p) = self.progress.lock() else {
+            return false;
+        };
+        if p.begun && p.phase == RecordingPhase::Checking {
+            self.task.abort();
+            p.phase = RecordingPhase::Done;
+        }
+        p.begun && p.phase == RecordingPhase::Done
     }
 
     /// How it's going, with the report unless `seen` is its revision.
