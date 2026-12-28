@@ -7,6 +7,7 @@ use rusqlite::{Connection, InterruptHandle, OpenFlags};
 
 use crate::connections::expand_home;
 use crate::edits::{ApplyCounts, ApplyFailure, RowStatement};
+use crate::find_id::{IdKey, KeyKind};
 use crate::reach::{beyond, Reach, SqliteCounter};
 use rusqlite::hooks::Action;
 
@@ -524,6 +525,62 @@ pub struct TableCount {
 }
 
 impl SqliteDriver {
+    /// Every column with a unique index of its own, for ⌘K's Paste any ID,
+    /// each with the index's collation. The rowid behind an INTEGER PRIMARY
+    /// KEY is in no index list, so a key of one column with no index counts.
+    /// Virtual tables are left out: one whose module isn't built in fails
+    /// the pragmas for the whole file.
+    pub fn id_keys(&self) -> Result<Vec<IdKey>, DriverError> {
+        const REAL: &str = "m.sql NOT LIKE 'CREATE VIRTUAL TABLE%'";
+        let conn = self.connection()?;
+        let guard = conn
+            .lock()
+            .map_err(|_| DriverError::Message("lock poisoned".into()))?;
+        let msg = |e: rusqlite::Error| DriverError::Message(e.to_string());
+        let mut stmt = guard
+            .prepare(&format!(
+                "SELECT m.name, c.name, c.type, x.coll
+                 FROM sqlite_master m
+                 JOIN pragma_index_list(m.name) il ON il.\"unique\" AND NOT il.partial
+                 JOIN pragma_index_xinfo(il.name) x ON x.key
+                 JOIN pragma_table_xinfo(m.name) c ON c.cid = x.cid
+                 WHERE m.type = 'table' AND {NOT_INTERNAL} AND {REAL}
+                   AND (SELECT count(*) FROM pragma_index_info(il.name)) = 1
+                 UNION
+                 SELECT m.name, c.name, c.type, NULL
+                 FROM sqlite_master m JOIN pragma_table_info(m.name) c ON c.pk = 1
+                 WHERE m.type = 'table' AND {NOT_INTERNAL} AND {REAL} AND upper(c.type) = 'INTEGER'
+                   AND (SELECT count(*) FROM pragma_table_info(m.name) WHERE pk > 0) = 1
+                   AND NOT EXISTS (SELECT 1 FROM pragma_index_list(m.name) WHERE origin = 'pk')
+                 ORDER BY 1, 2"
+            ))
+            .map_err(msg)?;
+        let rows = stmt
+            .query_map([], |r| {
+                let declared = r.get::<_, String>(2)?.to_ascii_uppercase();
+                Ok(IdKey {
+                    schema: "main".into(),
+                    table: r.get(0)?,
+                    column: r.get(1)?,
+                    // SQLite's own affinity rules, in its order.
+                    kind: if declared.contains("INT") {
+                        KeyKind::Int
+                    } else if ["CHAR", "CLOB", "TEXT"]
+                        .iter()
+                        .any(|t| declared.contains(t))
+                    {
+                        KeyKind::Text
+                    } else {
+                        KeyKind::Any
+                    },
+                    collation: r.get(3)?,
+                    only: false,
+                })
+            })
+            .map_err(msg)?;
+        rows.collect::<Result<_, _>>().map_err(msg)
+    }
+
     /// Exact row counts for every table (views left out), each capped at
     /// 10,000 rows (more reads as unknown). Run after the catalog lands:
     /// counting is most of what introspection used to cost.

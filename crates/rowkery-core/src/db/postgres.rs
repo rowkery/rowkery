@@ -11,12 +11,15 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 use crate::edits::{ApplyCounts, ApplyFailure, RowStatement};
+use crate::find_id::{IdKey, KeyKind};
 use crate::reach::{self, Reach};
 use crate::safety::{locks_rows, SafeMode};
 use tokio_postgres::config::SslMode;
 use tokio_postgres::error::{Severity, SqlState};
 use tokio_postgres::types::Type;
-use tokio_postgres::{AsyncMessage, CancelToken, Client, NoTls, Row, Statement};
+use tokio_postgres::{
+    AsyncMessage, CancelToken, Client, NoTls, Row, SimpleQueryMessage, Statement,
+};
 pub use tokio_postgres_rustls::MakeRustlsConnect;
 use webpki_roots::TLS_SERVER_ROOTS;
 
@@ -2079,6 +2082,128 @@ pub async fn session_table_indexes(
         });
     }
     Ok(out)
+}
+
+/// Every column of the user's tables with a valid unique index of its own,
+/// for ⌘K's Paste any ID. Left out: columns this login can't read (one
+/// would fail the statement that asks fifty), partitions (their parent
+/// answers for them), and indexes under another collation than the column's
+/// (a plain `=` can't use one).
+pub async fn session_id_keys(session: &PostgresSession) -> Result<Vec<IdKey>, DriverError> {
+    let rows = session_read_only(
+        session,
+        r"SELECT DISTINCT n.nspname, t.relname, a.attname, t.relkind = 'r',
+               CASE WHEN b.typname = 'uuid' THEN 'uuid'
+                    WHEN b.typname IN ('int2', 'int4', 'int8') THEN 'int'
+                    WHEN b.typname = 'numeric' THEN 'decimal'
+                    ELSE 'text' END
+        FROM pg_catalog.pg_index ix
+        JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[0]
+        JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
+        JOIN pg_catalog.pg_type b ON b.oid = coalesce(nullif(ty.typbasetype, 0), ty.oid)
+        WHERE ix.indisunique AND ix.indisvalid AND ix.indnkeyatts = 1
+          AND ix.indpred IS NULL AND ix.indexprs IS NULL
+          AND ix.indcollation[0] = a.attcollation
+          AND t.relkind IN ('r', 'p') AND NOT t.relispartition
+          AND (b.typcategory = 'S' OR b.typname IN ('uuid', 'int2', 'int4', 'int8', 'numeric'))
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%'
+          AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)
+          AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+          AND pg_catalog.has_column_privilege(t.oid, a.attnum, 'SELECT')
+        ORDER BY 1, 2, 3",
+        Duration::from_secs(5),
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let [schema, table, column, only, kind] = <[Option<String>; 5]>::try_from(r).ok()?;
+            Some(IdKey {
+                schema: schema?,
+                table: table?,
+                column: column?,
+                only: only? == "t",
+                kind: match kind?.as_str() {
+                    "uuid" => KeyKind::Uuid,
+                    "int" => KeyKind::Int,
+                    "decimal" => KeyKind::Decimal,
+                    _ => KeyKind::Text,
+                },
+                collation: None,
+            })
+        })
+        .collect())
+}
+
+/// How long [`session_read_only`] waits for a table a migration has locked.
+const LOCK_LIMIT: &str = "100ms";
+
+/// Runs one read as text in a READ ONLY transaction of its own, the server
+/// giving up after `limit` (or [`LOCK_LIMIT`] on a lock): one round trip.
+/// Never on a session that may hold the user's transaction.
+pub async fn session_read_only(
+    session: &PostgresSession,
+    sql: &str,
+    limit: Duration,
+) -> Result<Vec<Vec<Option<String>>>, DriverError> {
+    let sql = format!("{}; {sql}; COMMIT", read_only_begin(limit));
+    match session.client.simple_query(&sql).await {
+        Ok(messages) => Ok(messages
+            .into_iter()
+            .filter_map(|m| match m {
+                SimpleQueryMessage::Row(r) => {
+                    Some((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect())
+                }
+                _ => None,
+            })
+            .collect()),
+        Err(e) => {
+            let _ = session.client.batch_execute("ROLLBACK").await;
+            Err(map_query_error(
+                &e,
+                &session.config.username,
+                session.sql_ascii,
+            ))
+        }
+    }
+}
+
+fn read_only_begin(limit: Duration) -> String {
+    format!(
+        "BEGIN READ ONLY; SET LOCAL statement_timeout = '{}ms'; SET LOCAL lock_timeout = '{LOCK_LIMIT}'",
+        limit.as_millis()
+    )
+}
+
+/// `sql`'s first row with its columns' types, bounded and READ ONLY like
+/// [`session_read_only`]. `None` when there is none or it can't be read.
+pub async fn session_first_row(
+    session: &PostgresSession,
+    sql: &str,
+    limit: Duration,
+) -> Option<RowBatch> {
+    let begin = read_only_begin(limit);
+    let mut first = None;
+    // Pipelined on the one socket, in this order.
+    let (began, read, ended) = futures::join!(
+        session_execute(session, &begin),
+        stream_with(
+            session,
+            sql,
+            StreamOptions::default(),
+            |b, _| {
+                first.get_or_insert(b);
+                Ok(())
+            },
+            false
+        ),
+        session_execute(session, "COMMIT"),
+    );
+    let ok = began.is_ok() && read.is_ok() && ended.is_ok();
+    first.filter(|b| ok && !b.rows.is_empty())
 }
 
 /// What the plan hints need about `tables` (schema, table): each one's

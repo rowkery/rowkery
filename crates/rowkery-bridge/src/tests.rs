@@ -7230,5 +7230,6 @@ fn postgres_apply_changes_stops_when_a_cascade_reaches_other_tables() {
     }
 }
 
+mod find_id;
 #[cfg(feature = "mysql-integration")]
 mod mysql;

@@ -5,7 +5,7 @@
 //! reads them, so any statement runs, several per run included. Each cell
 //! is typed from its column's metadata (`value`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use mysql_async::{Conn, Opts, OptsBuilder, Row, SslOpts};
 
 use crate::connections::{expand_home, MysqlConnection, PostgresSslMode};
 use crate::edits::{ApplyCounts, ApplyFailure, RowStatement, Verb};
+use crate::find_id::{IdKey, KeyKind};
 use crate::query_util::mysql_text;
 use crate::reach::{self, MyForeignKey, MyPlan, MyRule, MyWrite, Name, Reach, TableRows};
 use crate::route::{self, Route};
@@ -1695,6 +1696,96 @@ pub async fn session_list_databases(
             name: cell(row, 0),
             size_bytes: cell(row, 1).parse().ok(),
         })
+        .collect())
+}
+
+/// Every column with a unique index of its own, for ⌘K's Paste any ID, in
+/// the databases this login sees. Left out: columns it can't read, indexes
+/// over a prefix or an expression, ones the optimizer is told to ignore, and
+/// MariaDB's hash indexes behind UNIQUE on long text, which only check
+/// uniqueness (a lookup reads the table).
+pub async fn session_id_keys(session: &mut MysqlSession) -> Result<Vec<IdKey>, DriverError> {
+    let ignored = match session.flavor {
+        Flavor::Mysql => "MIN(IS_VISIBLE) = 'YES'",
+        Flavor::Mariadb => "MAX(IGNORED) = 'NO'",
+    };
+    let unique = text_rows(
+        session,
+        &format!(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, MAX(COLUMN_NAME) FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA NOT IN ({SYSTEM_SCHEMAS}) AND NON_UNIQUE = 0 \
+             GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME \
+             HAVING COUNT(*) = 1 AND MAX(SUB_PART) IS NULL AND MAX(COLUMN_NAME) IS NOT NULL \
+                AND MAX(INDEX_TYPE) = 'BTREE' AND {ignored}"
+        ),
+    )
+    .await?;
+    let unique: HashSet<_> = unique
+        .iter()
+        .map(|r| (cell(r, 0), cell(r, 1), cell(r, 2)))
+        .collect();
+    let columns = text_rows(
+        session,
+        &format!(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA NOT IN ({SYSTEM_SCHEMAS}) AND FIND_IN_SET('select', PRIVILEGES) \
+             AND COLUMN_KEY IN ('PRI', 'UNI') ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
+        ),
+    )
+    .await?;
+    Ok(columns
+        .iter()
+        .filter_map(|r| {
+            let at = (cell(r, 0), cell(r, 1), cell(r, 2));
+            let kind = match cell(r, 3).to_ascii_lowercase().as_str() {
+                "tinyint" | "smallint" | "mediumint" | "int" | "bigint" => KeyKind::Int,
+                "decimal" => KeyKind::Decimal,
+                "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" => {
+                    KeyKind::Text
+                }
+                "uuid" => KeyKind::Uuid,
+                _ => return None,
+            };
+            unique.contains(&at).then_some(IdKey {
+                schema: at.0,
+                table: at.1,
+                column: at.2,
+                kind,
+                collation: None,
+                only: false,
+            })
+        })
+        .collect())
+}
+
+/// Readies the Quick Look session for [`session_numbers`]: every read READ
+/// ONLY, over after `limit`, and at most a second behind a table's lock (the
+/// least MySQL takes; unset it waits a year).
+pub async fn session_bound_reads(
+    session: &mut MysqlSession,
+    limit: Duration,
+) -> Result<(), DriverError> {
+    session_execute(session, "SET SESSION TRANSACTION READ ONLY").await?;
+    let bound = match session.flavor {
+        Flavor::Mysql => format!("max_execution_time = {}", limit.as_millis()),
+        Flavor::Mariadb => format!("max_statement_time = {}", limit.as_secs_f64()),
+    };
+    session_execute(
+        session,
+        &format!("SET SESSION {bound}, SESSION lock_wait_timeout = 1"),
+    )
+    .await
+}
+
+/// The first column of `sql`'s rows, as numbers.
+pub async fn session_numbers(
+    session: &mut MysqlSession,
+    sql: &str,
+) -> Result<Vec<usize>, DriverError> {
+    let rows = text_rows(session, sql).await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| cell(r, 0).parse().ok())
         .collect())
 }
 

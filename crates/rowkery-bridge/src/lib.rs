@@ -51,12 +51,14 @@ use tokio::sync::oneshot;
 use tokio_postgres::CancelToken;
 
 mod busy;
+mod find_id;
 mod mysql;
 mod pool;
 mod prefetch;
 mod sessions;
 use busy::{Busy, HoldUntilFinished, Work};
 pub use busy::{BusyWork, Held};
+pub use find_id::{FoundId, IdHit};
 use pool::{Lease, SharedPool, Slot};
 pub use prefetch::{
     APPLICATION_NAME as PREFETCH_APPLICATION_NAME, MAX_ENTRIES as PREFETCH_MAX_ENTRIES,
@@ -222,6 +224,12 @@ enum Command {
     OpenTransactions {
         held: bool,
         respond_to: oneshot::Sender<Vec<(String, u64)>>,
+    },
+    /// ⌘K's Paste any ID.
+    FindId {
+        window_id: String,
+        ask: find_id::Ask,
+        respond_to: oneshot::Sender<Result<FoundId, String>>,
     },
     ListDatabases {
         window_id: String,
@@ -665,6 +673,11 @@ struct CoreState {
     mysql_pool: SharedPool<MysqlSession>,
     /// SQLite query tabs' own connections and paged reads.
     sqlite_tabs: SharedSqliteTabs,
+    /// Each window's columns with a unique index, once an ID was pasted.
+    id_keys: HashMap<String, find_id::IdKeys>,
+    /// Numbers each window's ID searches, apart from Quick Look's batches: a
+    /// newer search stops an older one, a page's own lookups don't.
+    id_searches: HashMap<String, Arc<AtomicU64>>,
     runtime: Handle,
     /// Writes, commits, imports and SQL file runs in flight.
     busy: Arc<Busy>,
@@ -2521,6 +2534,7 @@ fn open_window_now(
         }
         Ok(target) => {
             state.windows.insert(window_id.clone(), target.clone());
+            state.id_keys.remove(&window_id);
             // Re-pointing drops the old target's warm sessions (and SQLite
             // connections).
             let (generation, stale) = match state.pool.lock() {
@@ -2620,6 +2634,8 @@ fn window_transactions(state: &CoreState, window_id: &str, held: bool) -> Vec<u6
 /// Forgets a window, closes its sessions and cancels its queries.
 fn close_window_now(state: &mut CoreState, window_id: String) {
     state.windows.remove(&window_id);
+    state.id_keys.remove(&window_id);
+    state.id_searches.remove(&window_id);
     if let Ok(mut tabs) = state.sqlite_tabs.lock() {
         drop_conns(tabs.forget_window(&window_id));
     }
@@ -3612,6 +3628,73 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
                 }
             }
         }
+        Command::FindId {
+            window_id,
+            ask,
+            respond_to,
+        } => {
+            let Some(target) = state.windows.get(&window_id).cloned() else {
+                let _ = respond_to.send(Err("This window is not connected".into()));
+                return;
+            };
+            let keys = state.id_keys.entry(window_id.clone()).or_default().clone();
+            let latest = state.id_searches.entry(window_id.clone()).or_default();
+            let (latest, seq) = (latest.clone(), latest.fetch_add(1, Ordering::SeqCst) + 1);
+            match target {
+                WindowTarget::Sqlite { path, .. } => {
+                    thread::spawn(move || {
+                        let found = with_catch(|| find_id::sqlite(path, keys, ask))
+                            .and_then(|r| r.map_err(driver_error_message));
+                        let _ = respond_to.send(found);
+                    });
+                }
+                WindowTarget::Mysql {
+                    connection_id,
+                    config,
+                } => {
+                    let pool = state.mysql_pool.clone();
+                    let generation = pool
+                        .lock()
+                        .map(|p| p.generation(&window_id))
+                        .unwrap_or_default();
+                    state.runtime.spawn(async move {
+                        let slot = mysql::MysqlSlot {
+                            pool,
+                            window_id,
+                            generation,
+                        };
+                        let superseded = || latest.load(Ordering::SeqCst) != seq;
+                        let found =
+                            find_id::mysql(slot, connection_id, config, keys, ask, superseded);
+                        let _ = respond_to.send(found.await.map_err(driver_error_message));
+                    });
+                }
+                WindowTarget::Postgres {
+                    connection_id,
+                    config,
+                } => {
+                    let pool = state.pool.clone();
+                    let generation = pool
+                        .lock()
+                        .map(|p| p.generation(&window_id))
+                        .unwrap_or_default();
+                    state.runtime.spawn(async move {
+                        let superseded = || latest.load(Ordering::SeqCst) != seq;
+                        let found = find_id::postgres(
+                            pool,
+                            window_id,
+                            generation,
+                            connection_id,
+                            config,
+                            keys,
+                            ask,
+                            superseded,
+                        );
+                        let _ = respond_to.send(found.await.map_err(driver_error_message));
+                    });
+                }
+            }
+        }
         Command::RunWindowQuery {
             window_id,
             tab_id,
@@ -4435,6 +4518,7 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
             window_id,
             respond_to,
         } => {
+            state.id_keys.remove(&window_id);
             // A schema reload (after DDL, or ⌘R): prefetched pages may be stale.
             if let Some(f) = state
                 .pool
@@ -4567,6 +4651,8 @@ impl CoreBridge {
                     pool: pool.clone(),
                     mysql_pool,
                     sqlite_tabs: SharedSqliteTabs::default(),
+                    id_keys: HashMap::new(),
+                    id_searches: HashMap::new(),
                     runtime: runtime_handle,
                     busy: thread_busy,
                 };
@@ -4819,6 +4905,23 @@ impl CoreBridge {
             window_id: window_id.to_string(),
             lookups,
             count: false,
+            respond_to,
+        })
+        .ok_or_else(|| "core thread stopped".to_string())?
+    }
+
+    /// ⌘K's Paste any ID: the rows whose unique column holds `text`, read on
+    /// the window's Quick Look session. `near` asks only those tables
+    /// (schema, table), in that order.
+    pub fn find_id(
+        &self,
+        window_id: &str,
+        text: String,
+        near: Option<Vec<(String, String)>>,
+    ) -> Result<FoundId, String> {
+        self.send_command(|respond_to| Command::FindId {
+            window_id: window_id.to_string(),
+            ask: find_id::Ask { text, near },
             respond_to,
         })
         .ok_or_else(|| "core thread stopped".to_string())?

@@ -705,6 +705,29 @@ export async function followKeys(windowId: string, lookups: FollowLookup[]): Pro
   return invoke("follow_keys", { windowId, lookups });
 }
 
+/** One row a pasted ID belongs to: `column` holds it. */
+export interface IdHit extends FollowRow {
+  schema: string;
+  table: string;
+  column: string;
+}
+
+export interface FoundId {
+  hits: IdHit[];
+  /** Tables asked, and tables that couldn't be (locked, or out of time). */
+  checked: number;
+  unread: number;
+}
+
+/**
+ * ⌘K's Paste any ID: the rows whose unique column holds `text`, read on the
+ * window's Quick Look session. `near` asks only those tables (schema, table),
+ * in that order.
+ */
+export async function findId(windowId: string, text: string, near: [string, string][] | null): Promise<FoundId> {
+  return invoke("find_id", { windowId, text, near });
+}
+
 /**
  * Hover prefetch: the first page of the browse a click on the row would run,
  * read on the window's prefetch session (the click then continues its

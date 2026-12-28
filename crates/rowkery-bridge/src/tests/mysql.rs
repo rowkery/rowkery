@@ -331,6 +331,48 @@ fn mysql_quick_look_follows_keys_and_counts() {
     std::env::remove_var("ROWKERY_CONFIG_DIR");
 }
 
+/// ⌘K's Paste any ID: text columns are asked with text (a number would read
+/// the whole table), and a locked table costs only itself.
+#[test]
+fn mysql_finds_a_pasted_id_by_its_unique_columns() {
+    use super::find_id::{at, near};
+    let (_guard, _file, _path) = test_guard();
+    let bridge = super::super::CoreBridge::spawn();
+    save_mysql(&bridge, "my-find", SafeMode::Off);
+    bridge.open_window("w", "my-find", None).expect("open");
+    let run = |tab: u64, sql: &str| assert_eq!(rows_of(&bridge, "w", tab, sql).1, None, "{sql}");
+    run(
+        1,
+        "DROP TABLE IF EXISTS fi_people, fi_orders, fi_locked;
+         CREATE TABLE fi_people (id CHAR(36) PRIMARY KEY, name VARCHAR(40), bio VARCHAR(200), UNIQUE (bio(5)));
+         CREATE TABLE fi_orders (id BIGINT UNSIGNED PRIMARY KEY, ref VARCHAR(40) CHARACTER SET latin1 UNIQUE, a INT, b INT, UNIQUE (a, b));
+         CREATE TABLE fi_locked (id CHAR(36) PRIMARY KEY);
+         INSERT INTO fi_people VALUES ('7c9e6679-7425-40de-944b-e07fc1f90ae7', 'Aisha', 'bio_12345');
+         INSERT INTO fi_orders VALUES (5716, 'ord_8fK2x9', 1, 2), (7, '5716', 1, 3), (9999999999999999999, NULL, 1, 4)",
+    );
+    let find = |text: &str, near| bridge.find_id("w", text.into(), near).expect("find");
+    let found = find("7c9e6679-7425-40de-944b-e07fc1f90ae7", None);
+    assert_eq!(at(&found), ["fi_people.id"]);
+    assert_eq!(found.hits[0].found.row[1], Value::Text("Aisha".into()));
+    assert_eq!(found.unread, 0);
+    let mine = near("rowkery", &["fi_orders", "fi_people"]);
+    assert_eq!(at(&find("5716", mine)), ["fi_orders.id", "fi_orders.ref"]);
+    assert_eq!(at(&find("ord_8fK2x9", None)), ["fi_orders.ref"]);
+    // Past a signed bigint.
+    assert_eq!(at(&find("9999999999999999999", None)), ["fi_orders.id"]);
+    // Unique over its first letters only.
+    assert_eq!(at(&find("bio_12345", None)), [""; 0]);
+
+    run(2, "LOCK TABLES fi_locked WRITE");
+    let mine = near("rowkery", &["fi_locked", "fi_people"]);
+    let found = find("7c9e6679-7425-40de-944b-e07fc1f90ae7", mine);
+    assert_eq!((at(&found), found.unread), (vec!["fi_people.id".into()], 1));
+    run(2, "UNLOCK TABLES");
+    run(1, "DROP TABLE fi_people, fi_orders, fi_locked");
+    bridge.close_window("w");
+    std::env::remove_var("ROWKERY_CONFIG_DIR");
+}
+
 #[test]
 fn mysql_sql_files_run_and_respect_safe_mode() {
     use rowkery_core::sql_file::{scan, RunOptions};

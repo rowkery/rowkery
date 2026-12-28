@@ -27,6 +27,7 @@ import {
   type PaletteHit,
   type PaletteItem,
 } from "./paletteIndex";
+import { idIn, type IdAnswer } from "./findId";
 import { Presence, useGlideHover } from "./motion";
 import { isMacPlatform } from "./platform";
 import { Keys } from "./Keys";
@@ -39,7 +40,12 @@ interface CommandPaletteProps {
   emptyGroups: PaletteGroup[];
   connectionName: string | null;
   onPick: (item: PaletteItem, mode: PickMode) => void;
+  /** Finds the rows an ID belongs to; undefined without a connection. */
+  findId?: (id: string) => Promise<IdAnswer>;
 }
+
+/** An ID typed by hand is looked up once the typing pauses this long. */
+const TYPED_ID_MS = 150;
 
 /** ↵ opens, ⌥↵ inserts into the editor, ⌘↵ opens a table's Structure. */
 export type PickMode = "open" | "insert" | "structure";
@@ -101,8 +107,11 @@ function PaletteBody({
   emptyGroups,
   connectionName,
   onPick,
+  findId,
 }: CommandPaletteProps) {
   const [raw, setRaw] = useState("");
+  /** The field's text was last changed by a paste. */
+  const [pasted, setPasted] = useState(false);
   const [tabScope, setTabScope] = useState<PaletteGroup | null>(null);
   const [cursor, setCursor] = useState(0);
   // Focus stays in the search field; VoiceOver reads the cursor's row through it.
@@ -125,16 +134,65 @@ function PaletteBody({
   );
 
   // A pasted connection string or SQLite path leads, above every group.
-  const lead = useMemo((): PaletteHit | null => {
-    const it = pastedItem(raw);
-    return it && { item: it, score: Infinity, marks: [] };
-  }, [raw]);
+  const connect = useMemo(() => pastedItem(raw), [raw]);
+
+  // So does the row a pasted ID belongs to. Typed text that a table, a
+  // command or a connection has in its name is a search for that one:
+  // nothing is sent to the database.
+  const id = findId && !scope && !connect ? idIn(raw) : null;
+  const needle = query.toLowerCase();
+  const named = sections.some((s) => s.group !== "queries" && s.hits.some((h) => h.item.hay.includes(needle)));
+  // Pasted text is asked all the same, unless it's a whole name.
+  const isName = (label: string) => label === needle || label.endsWith(`.${needle}`);
+  const wholeName = named && sections.some((s) => s.group !== "queries" && s.hits.some((h) => isName(h.item.hay)));
+  const asked = (pasted && !wholeName) || !named ? id : null;
+  const [answered, setAnswered] = useState<{ id: string; answer: IdAnswer } | null>(null);
+  const answer = asked !== null && answered?.id === asked ? answered.answer : null;
+  const looking = asked !== null && !answer;
+  /** ↵ pressed on a pasted ID before its row was found: opens it when it is, or else the name that matched. */
+  const enterWaits = useRef(false);
+  useEffect(() => {
+    enterWaits.current = false;
+  }, [cursor]);
+  useEffect(() => {
+    enterWaits.current = false;
+    setAnswered(null);
+    if (asked === null || !findId) return;
+    let current = true;
+    const timer = window.setTimeout(
+      () =>
+        void findId(asked).then((found) => {
+          // Closing: its exit is still playing.
+          if (!current || inputRef.current?.closest("[data-closing]")) return;
+          const first = found.items[0] ?? (named ? flat[0]?.item : undefined);
+          if (enterWaits.current && first) {
+            onClose();
+            return onPick(first, "open");
+          }
+          enterWaits.current = false;
+          setAnswered({ id: asked, answer: found });
+          // The rows land above the list: a cursor already moved stays on its row.
+          setCursor((c) => (c === 0 ? 0 : c + found.items.length));
+        }),
+      pasted ? 0 : TYPED_ID_MS,
+    );
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+    // Asked again only for another ID.
+  }, [asked]);
+
+  const leads = useMemo(
+    () => (connect ? [connect] : (answer?.items ?? [])).map((it): PaletteHit => ({ item: it, score: Infinity, marks: [] })),
+    [connect, answer],
+  );
 
   const flat = useMemo(() => {
-    const rows: PaletteHit[] = lead ? [lead] : [];
+    const rows = [...leads];
     for (const s of sections) rows.push(...s.hits);
     return rows;
-  }, [sections, lead]);
+  }, [sections, leads]);
 
   useEffect(() => setCursor(0), [query, scope]);
 
@@ -160,11 +218,17 @@ function PaletteBody({
     hit: PaletteHit | undefined,
     e: { altKey: boolean; metaKey: boolean; ctrlKey: boolean },
   ) => {
+    if (looking && pasted && cursor === 0 && hit === flat[0]) {
+      enterWaits.current = true;
+      return;
+    }
     if (!hit) return;
     const group = hit.item.group;
+    const lead = leads.includes(hit);
     const mod = mac ? e.metaKey : e.ctrlKey;
-    const mode: PickMode =
-      e.altKey && INSERTABLE.has(group)
+    const mode: PickMode = lead
+      ? "open"
+      : e.altKey && INSERTABLE.has(group)
         ? "insert"
         : mod && HAS_STRUCTURE.has(group)
           ? "structure"
@@ -173,7 +237,8 @@ function PaletteBody({
     onPick(hit.item, mode);
   };
 
-  let row = lead ? 1 : 0;
+  let row = leads.length;
+  const currentLeads = !!current && leads.includes(current);
 
   return (
     <div
@@ -232,7 +297,7 @@ function PaletteBody({
             value={raw}
             placeholder={
               connectionName
-                ? "Jump to a table, query or command…"
+                ? "Search tables and commands, or paste an ID…"
                 : "Search commands and connections…"
             }
             aria-label="Search"
@@ -245,40 +310,54 @@ function PaletteBody({
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="off"
-            onChange={(e) => setRaw(e.target.value)}
+            onChange={(e) => {
+              setRaw(e.target.value);
+              setPasted((e.nativeEvent as InputEvent).inputType === "insertFromPaste");
+            }}
           />
           <kbd className="cp-kbd">esc</kbd>
         </label>
         <div className="cp-list" ref={listRef} role="listbox" id={listId} aria-label="Results">
-          {lead && (
-            <button
-              type="button"
-              role="option"
-              id={`${listId}-0`}
-              aria-selected={cursor === 0}
-              data-row={0}
-              data-item={lead.item.id}
-              data-pasted={lead.item.target.kind}
-              data-testid="cp-row"
-              className={`cp-row cp-lead${cursor === 0 ? " active" : ""}`}
-              onMouseMove={() => {
-                if (cursor !== 0) setCursor(0);
-              }}
-              onClick={(e) => pick(lead, e)}
-            >
-              <span className="cp-icon cp-icon-connections">
-                <PlusIcon size={14} />
-              </span>
-              <span data-testid="cp-label" className="cp-label">
-                {lead.item.label}
-                <span className="cp-detail">{lead.item.detail}</span>
-              </span>
-              <kbd className="cp-kbd">↵</kbd>
-            </button>
+          {leads.map((hit, i) => {
+            const it = hit.item;
+            const Icon = it.target.kind === "row" ? TableIcon : PlusIcon;
+            return (
+              <button
+                key={it.id}
+                type="button"
+                role="option"
+                id={`${listId}-${i}`}
+                aria-selected={cursor === i}
+                data-row={i}
+                data-item={it.id}
+                data-pasted={it.target.kind}
+                data-testid="cp-row"
+                className={`cp-row cp-lead${cursor === i ? " active" : ""}`}
+                onMouseMove={() => {
+                  if (cursor !== i) setCursor(i);
+                }}
+                onClick={(e) => pick(hit, e)}
+              >
+                <span className={`cp-icon cp-icon-${it.group}`}>
+                  <Icon size={14} />
+                </span>
+                <span data-testid="cp-label" className="cp-label">
+                  {it.label}
+                  {it.detail && <span className="cp-detail">{it.detail}</span>}
+                </span>
+                {it.meta && <span className="cp-meta">{it.meta}</span>}
+                {cursor === i && <kbd className="cp-kbd">↵</kbd>}
+              </button>
+            );
+          })}
+          {answer?.note && !named && (
+            <div className="cp-empty" role="status" data-testid="cp-id-note">
+              {answer.note}
+            </div>
           )}
-          {sections.length === 0 && !lead && (
-            <div className="cp-empty">
-              {query || scope ? "No matches" : "Type to search"}
+          {flat.length === 0 && !answer?.note && (
+            <div className={`cp-empty${looking ? " cp-looking" : ""}`}>
+              {looking ? "Looking for this ID…" : query || scope ? "No matches" : "Type to search"}
             </div>
           )}
           {sections.map((s) => {
@@ -353,11 +432,11 @@ function PaletteBody({
         </div>
         <div className="cp-footer">
           <span>↑↓ Navigate</span>
-          <span>↵ {current && current !== lead ? ENTER_VERB[current.item.group] : "Open"}</span>
-          {current && HAS_STRUCTURE.has(current.item.group) && (
+          <span>↵ {current && !currentLeads ? ENTER_VERB[current.item.group] : "Open"}</span>
+          {current && !currentLeads && HAS_STRUCTURE.has(current.item.group) && (
             <span>{modKey}↵ Structure</span>
           )}
-          {current && INSERTABLE.has(current.item.group) && (
+          {current && !currentLeads && INSERTABLE.has(current.item.group) && (
             <span>{alt}↵ Insert</span>
           )}
           <span>⇥ Filter by type</span>

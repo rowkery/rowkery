@@ -5,6 +5,7 @@
 //  - search-mixed: ⌘K finding "ord" across tables and recent queries;
 //  - search-scoped: ⌘K limited to commands with the > prefix;
 //  - search-paste: a postgres:// URL pasted into ⌘K, its "New connection from URL" row first;
+//  - search-id: a customer's ID pasted into ⌘K, the row it belongs to first;
 //  - shortcuts-and-keymaps-sheet: the shortcut sheet with a few keys used;
 //  - shortcuts-and-keymaps-keymap: the sheet's keymap picker open;
 //  - shortcuts-and-keymaps-hints: the key hints while ⌘ is held;
@@ -22,7 +23,12 @@ const NOW = Date.parse("2026-10-14T11:45:00Z");
 /** Saved state as config.json would hold it: recent queries, ⌘K picks and used keys. */
 const more = (seed) => {
   const keys = seed;
-  window.__STUB_MORE__ = async (cmd) => {
+  window.__STUB_MORE__ = async (cmd, a) => {
+    if (cmd === "find_id") {
+      const columns = ["id", "name", "email"].map((name) => ({ name, type_name: "text" }));
+      const row = [{ Text: a.text }, { Text: "Maya Lindqvist" }, { Text: "maya@example.com" }];
+      return { hits: [{ schema: "public", table: "customers", column: "id", columns, row }], checked: 200, unread: 0 };
+    }
     if (cmd === "load_ui_state") return { version: 1, keys: structuredClone(keys) };
     return undefined;
   };
@@ -85,6 +91,11 @@ if (wanted("search")) {
   await page.keyboard.insertText("postgres://maya@db.arcade.internal:5432/arcade?sslmode=require");
   await page.waitForSelector(`${PANEL} [data-pasted]`);
   await shot(page, "search-paste", { el: PANEL });
+
+  await page.keyboard.press("Escape");
+  await page.keyboard.insertText("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+  await page.waitForSelector(`${PANEL} [data-pasted="row"]`);
+  await shot(page, "search-id", { el: PANEL });
   await context.close();
 }
 

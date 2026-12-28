@@ -8,6 +8,7 @@ pub mod db;
 pub mod edits;
 pub mod explain;
 pub mod export;
+pub mod find_id;
 pub mod frames;
 pub mod health;
 pub mod import;
