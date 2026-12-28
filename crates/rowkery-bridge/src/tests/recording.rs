@@ -164,8 +164,6 @@ fn a_recording_shows_rows_as_they_are_written_and_ends_with_all_of_them() {
     // Written after it ended: not in it.
     write(bridge, "INSERT INTO t VALUES (3, 'three')");
     assert_eq!(rows(&bridge.recording("w", None).expect("state")), 2);
-    bridge.drop_recording("w");
-    assert_eq!(bridge.recording("w", None), None);
 }
 
 #[test]

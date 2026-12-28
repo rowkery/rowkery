@@ -257,9 +257,6 @@ enum Command {
     StopRecording {
         window_id: String,
     },
-    DropRecording {
-        window_id: String,
-    },
     Recording {
         window_id: String,
         seen: Option<u64>,
@@ -4430,9 +4427,6 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
                 recording.stop();
             }
         }
-        Command::DropRecording { window_id } => {
-            state.recordings.remove(&window_id);
-        }
         Command::Recording {
             window_id,
             seen,
@@ -5321,12 +5315,6 @@ impl CoreBridge {
     pub fn stop_recording(&self, window_id: &str) {
         let window_id = window_id.to_string();
         let _ = self.command_tx.send(Command::StopRecording { window_id });
-    }
-
-    /// Forgets the window's recording, ending it if it still runs.
-    pub fn drop_recording(&self, window_id: &str) {
-        let window_id = window_id.to_string();
-        let _ = self.command_tx.send(Command::DropRecording { window_id });
     }
 
     /// How the window's recording is going; its report comes along unless
