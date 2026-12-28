@@ -248,6 +248,7 @@ export function useJsonColumns(o: Input) {
         states.set(r, mine);
         return mine;
       },
+      refuseRow: (r) => from.refuseRow(rowOf(r)),
       stage: (t, c, v) => {
         from.stage(target(t), src(c), v);
         // A key only this edit has gets its column too, or nothing would show the change.
