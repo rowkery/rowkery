@@ -77,6 +77,7 @@ jobs:
           test -n "$VERCEL_PROJECT_ID"
           npx --yes vercel@64.0.2 pull --yes --environment=preview --token="${{ secrets.VERCEL_TOKEN }}"
           npx --yes vercel@64.0.2 build --token="${{ secrets.VERCEL_TOKEN }}"
-          url=$(npx --yes vercel@64.0.2 deploy --prebuilt --token="${{ secrets.VERCEL_TOKEN }}")
+          # One file: each one uploaded counts toward Hobby's 5,000 a day.
+          url=$(npx --yes vercel@64.0.2 deploy --prebuilt --archive=tgz --token="${{ secrets.VERCEL_TOKEN }}")
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Preview: $url" >> "$GITHUB_STEP_SUMMARY"
