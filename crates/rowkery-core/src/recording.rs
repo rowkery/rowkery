@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub const TABLE_ROWS: usize = 1_000;
 /// Rows listed in the whole report.
 pub const TOTAL_ROWS: usize = 5_000;
+/// The most text a report lists, whatever its number of rows: the window
+/// takes a new one every second or so.
+const TOTAL_TEXT: usize = 8 * 1024 * 1024;
 /// The longest text of one value in the report.
 const VALUE_CHARS: usize = 2_000;
 /// Writes closer together than this belong to one moment. By time, since a
@@ -175,11 +178,32 @@ fn cut(text: &str, from: usize) -> String {
     out
 }
 
+fn text_len(change: &RecordedChange) -> usize {
+    let was = change.was.iter().map(|w| &w.value);
+    change
+        .row
+        .iter()
+        .chain(was)
+        .flatten()
+        .map(String::len)
+        .sum()
+}
+
 /// The changes in the order they were written, in moments. Past
-/// [`TOTAL_ROWS`] they are only counted, in their table's `more`.
+/// [`TOTAL_ROWS`] or [`TOTAL_TEXT`] they are only counted, in their table's
+/// `more`.
 pub(crate) fn report(mut tables: Vec<RecordedTable>, mut changes: Vec<Timed>) -> RecordingReport {
     changes.sort_by_key(|c| (c.at_ms, c.order, c.change.table));
-    for over in changes.drain(TOTAL_ROWS.min(changes.len())..) {
+    let mut text = 0;
+    let listed = changes
+        .iter()
+        .take(TOTAL_ROWS)
+        .take_while(|c| {
+            text += text_len(&c.change);
+            text <= TOTAL_TEXT
+        })
+        .count();
+    for over in changes.drain(listed..) {
         tables[over.change.table].more += 1;
     }
     let mut moments: Vec<Moment> = Vec::new();
@@ -298,5 +322,21 @@ mod tests {
         let found = report(vec![table()], many.collect());
         assert_eq!(found.moments[0].changes.len(), TOTAL_ROWS);
         assert_eq!(found.tables[0].more, 3);
+    }
+
+    #[test]
+    fn text_past_the_cap_is_counted() {
+        let long = "x".repeat(VALUE_CHARS);
+        let changes = (0..TOTAL_ROWS as u64)
+            .map(|i| {
+                let mut change = timed(i, (0, 0), "1");
+                change.change.row = some(&[&long; 4]);
+                change
+            })
+            .collect();
+        let report = report(vec![table()], changes);
+        let listed: usize = report.moments.iter().map(|m| m.changes.len()).sum();
+        assert_eq!(listed, TOTAL_TEXT / (4 * VALUE_CHARS));
+        assert_eq!(report.tables[0].more, (TOTAL_ROWS - listed) as u64);
     }
 }
