@@ -1255,6 +1255,8 @@ export function Workspace({
   }, [resultTableKey, schemaTree]);
 
   // Staged row edits on a table tab (editBuffer.ts): the grid's editors and marks.
+  /** Set below, where the window's database and its marks are known. */
+  const hiddenInRef = useRef((_schema: string, _table: string): ReadonlySet<string> | null => null);
   const rowEdits = useRowEdits({
     windowId,
     connectionId: activeId,
@@ -1264,6 +1266,7 @@ export function Workspace({
     result: isTableTab && !activeHeld ? result : null,
     table: isTableTab ? activeTable?.table : undefined,
     findTable: (schemaName, name) => allTables(schemaTree).find((t) => t.schema === schemaName && t.name === name)?.table,
+    hiddenIn: (schemaName, name) => hiddenInRef.current(schemaName, name),
     engine: activeConnection ? engineForConnection(activeConnection) : "postgres",
     safeMode: activeConnection?.safe_mode ?? "off",
     enums: schema?.enums ?? NO_ENUMS,
@@ -1817,13 +1820,6 @@ export function Workspace({
   // Quick Look labels a foreign key with the row it points at, read on the
   // window's own Quick Look session so it never touches a tab's session or
   // transaction. The lookups a row asks for in one go travel as one call.
-  const followCache = useRef(new Map<string, Promise<string | null>>());
-  /** Labels that have landed, read during render (`peek`). */
-  const followLabels = useRef(new Map<string, string | null>());
-  useEffect(() => {
-    followCache.current.clear();
-    followLabels.current.clear();
-  }, [schemaTree]);
   const followBatch = useRef<{ lookup: FollowLookup; resolve: (label: string | null) => void }[]>([]);
   const resultTableItem = resultTableKey ? findTable(schemaTree, resultTableKey) : undefined;
   // Sensitive columns (marked on the Agents page or from a header): the ones
@@ -1843,6 +1839,19 @@ export function Workspace({
     [dbMarks, markTable?.schema, markTable?.name],
   );
   const hiddenSet = presenting ? markedSet : null;
+  const hiddenMarks = presenting ? dbMarks : undefined;
+  hiddenInRef.current = (schemaName, name) => (hiddenMarks?.length ? markedNames(hiddenMarks, { schema: schemaName, name }) : null);
+  // New maps when what a label may say changes, so no name read before
+  // Presenting went on is shown after it.
+  const follows = useMemo(
+    () => ({
+      asked: new Map<string, Promise<string | null>>(),
+      /** Labels that have landed, read during render (`peek`). */
+      landed: new Map<string, string | null>(),
+      hiddenIn: hiddenInRef.current,
+    }),
+    [schemaTree, hiddenMarks],
+  );
   const markColumn = useStableCallback((column: string, marked: boolean) => {
     if (!activeConnection || !marksDb || !markTable) return;
     const name = `${markTable.schema}.${markTable.name}.${column}`;
@@ -1877,7 +1886,8 @@ export function Workspace({
         (rows) =>
           batch.forEach((b, i) => {
             const found = rows[i];
-            b.resolve(found ? followLabel(found, b.lookup.column) : null);
+            // A row with nothing to name it by is still a row: "", not "no matching row".
+            b.resolve(found ? (followLabel(found, b.lookup.column, follows.hiddenIn(b.lookup.schema, b.lookup.table)) ?? "") : null);
           }),
         () => batch.forEach((b) => b.resolve(null)),
       );
@@ -1885,23 +1895,23 @@ export function Workspace({
     return (column, value) => {
       const k = followKeyOfRef.current(column, value);
       if (!k) return Promise.resolve(null);
-      let hit = followCache.current.get(k.key);
+      let hit = follows.asked.get(k.key);
       if (!hit) {
         hit = new Promise<string | null>((resolve) => {
           if (followBatch.current.length === 0) queueMicrotask(flush);
           followBatch.current.push({
             lookup: { schema: k.fk.schema, table: k.fk.table, column: k.fk.column, value },
             resolve: (label) => {
-              followLabels.current.set(k.key, label);
+              follows.landed.set(k.key, label);
               resolve(label);
             },
           });
         });
-        followCache.current.set(k.key, hit);
+        follows.asked.set(k.key, hit);
       }
       return hit;
     };
-  }, [outgoing, activeConnection, windowId]);
+  }, [outgoing, activeConnection, windowId, follows]);
 
   // Speculative labels: 80 ms after a cell selection settles, every key of its
   // row is looked up in one call (one in flight; a newer row waits and
@@ -1980,13 +1990,13 @@ export function Workspace({
             incoming: incomingRefs,
             peek: (column, value) => {
               const k = followKeyOfRef.current(column, value);
-              return k ? followLabels.current.get(k.key) : undefined;
+              return k ? follows.landed.get(k.key) : undefined;
             },
             follow: (target, value, own) => followToRef.current(target, value, own),
             countIncoming: (lookups) => countIncoming(windowId, lookups),
           }
         : null,
-    [activeConnection, resultTableItem, outgoing, incomingRefs, windowId],
+    [activeConnection, resultTableItem, outgoing, incomingRefs, windowId, follows],
   );
 
   const setActiveViewRef = useRef(setActiveView);

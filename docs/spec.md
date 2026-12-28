@@ -87,7 +87,7 @@ Staged edits are marked at the cell's edge and in the gutter, and counted in the
 
 - **Safe mode** (Safe mode in the title bar, or ⌘K "Change safe mode…"): Off (the default), Confirm writes, Read-only. `safety.rs` classifies statements in one pass over the SQL with the editor's quoting rules. Under Confirm writes, a write stops before it reaches the database and a strip at the top of the results shows the exact statements: ⇧⌘↵ runs them, Esc drops them (a table tab's edits stay staged). Read-only refuses writes and also opens its sessions read-only at the server (SQLite: `PRAGMA query_only`), which catches what the classifier can't see (`SELECT delete_user(1)`).
 - **Environment** is the window pill's dot plus a word tag on its own wash: prd red, stg orange, dev blue, local green. It never changes behaviour.
-- **Presenting** (the schema column's foot) shows a connection's masked columns as dots on screen and hides the host and user, for every window, kept across a restart. Copy still copies the real value.
+- **Presenting** (the schema column's foot) shows a connection's masked columns as dots on screen, leaves them out of a linked row's name (Quick Look, the foreign key picker) and hides the host and user, for every window, kept across a restart. Copy still copies the real value.
 
 ## Agents (MCP)
 

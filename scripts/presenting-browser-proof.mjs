@@ -10,6 +10,8 @@
 // tab hides a column by name when that name is marked anywhere in the
 // database. Right-click a table tab's header: Mark as sensitive saves the
 // whole `masked_columns` map, Unmark sensitive takes it out. Light and dark.
+// An order's customer is named from the columns that may show, in Quick Look
+// and in the foreign key picker, which doesn't search the hidden ones either.
 // That agents only get stand-ins is proved by `cargo test -p rowkery-mcp`.
 //
 //   cd apps/rowkery-tauri && npx vite --port 1420 &
@@ -58,7 +60,12 @@ function stubTauri() {
     row_estimate: { Approximate: 12 },
     partition_of: null,
   });
-  const tables = [table("customers", CUSTOMERS)];
+  const ORDERS = [col("id", "int8"), col("customer_id", "int8"), col("total", "numeric")];
+  const orders = table("orders", ORDERS);
+  orders.foreign_keys = [
+    { name: "orders_customer", columns: ["customer_id"], ref_schema: "public", ref_table: "customers", ref_columns: ["id"], on_delete: "NO ACTION" },
+  ];
+  const tables = [table("customers", CUSTOMERS), orders];
   const people = ["Aisha Rahman", "Ben Okafor", "Chen Wei", "Dana Cruz", "Eli Novak", "Farah Lim", "Gus Patel", "Hana Sato"];
   const rowOf = (i) => [
     { Int: i + 1 },
@@ -84,7 +91,19 @@ function stubTauri() {
           return { database: "shop", catalog: { databases: [{ name: "shop", schemas: [{ name: "public", tables }] }] }, elapsed_ms: 2, cached: false, open_seq: 1 };
         case "browse_table_sql":
           return `SELECT * FROM ${args.schema}.${args.table}\nORDER BY id${args.limit ? `\nLIMIT ${args.limit}` : ""};`;
+        case "follow_keys":
+          return args.lookups.map((l) => ({ columns: CUSTOMERS.map((c) => ({ name: c.name, type_name: c.type_name })), row: rowOf(l.value.Int - 1) }));
         case "run_query": {
+          if (/\borders\b/.test(args.sql)) {
+            return {
+              columns: ORDERS.map((c) => ({ name: c.name, type_name: c.type_name })),
+              rows: [0, 1, 2].map((r) => [{ Int: r + 1 }, { Int: r + 1 }, { Text: `${r + 1}0.00` }]),
+              row_count: 3,
+              elapsed_ms: 3,
+              error: null,
+              cancelled: false,
+            };
+          }
           const n = 8;
           const picked = /select email, full_name/i.test(args.sql) ? [2, 1] : [0, 1, 2, 3, 4];
           return {
@@ -246,5 +265,34 @@ await page.keyboard.press("Enter");
 await page.waitForFunction((sel) => !document.querySelector(sel), `${cell(0, 0)}[data-hidden]`);
 check((await cellText(0, 0)) === "aisha@example.com", "⌘K Stop presenting shows the values again");
 check((await page.getAttribute(presentBtn, "aria-pressed")) === "false", "the foot's button is off again");
+
+// 11. A linked row is named without its hidden columns.
+await page.click(`${ws} [data-table="shop.public.orders"] [data-testid="sb-row-main"]`);
+await page.waitForSelector(`${ws} [data-header="customer_id"]`);
+await page.click(cell(0, 1));
+await page.keyboard.press("Space");
+const link = `${ws} [data-quicklook] [data-key-line="customer_id"]`;
+await page.waitForSelector(`${link} [data-follow-state="label"]`);
+const label = () => page.$eval(`${link} [data-follow-state]`, (e) => `${e.dataset.followState}: ${e.textContent}`);
+check((await label()) === "label: Aisha Rahman · aisha@example.com", `off: the order's customer is named in full (${await label()})`);
+await page.click(presentBtn);
+await page.waitForFunction((s) => document.querySelector(s)?.textContent === "Aisha Rahman", `${link} [data-follow-state]`, { timeout: 3000 }).catch(() => {});
+check((await label()) === "label: Aisha Rahman", `on: the name already on screen loses the email (${await label()})`);
+await page.screenshot({ path: `${OUT}/5-linked-row.png` });
+await page.keyboard.press("Escape");
+
+// 12. The foreign key picker, too.
+await page.click(cell(0, 1));
+await page.keyboard.press("F2");
+await page.waitForSelector(`${ws} [data-editor-list] [role="option"]`);
+await page.keyboard.press("ControlOrMeta+a");
+await page.keyboard.type("ben");
+await page.waitForTimeout(400);
+const choices = await page.$$eval(`${ws} [data-editor-list] [role="option"]`, (els) => els.map((e) => e.textContent));
+check(choices.includes("1 · Aisha Rahman") && !choices.some((c) => c.includes("@")), `on: the picker names customers without the email (${choices[0]})`);
+const search = await page.evaluate(() => window.__CALLS__.map(([, a]) => a?.filter ?? "").filter((f) => /ILIKE '%ben%'/.test(f)).at(-1));
+check(!!search && /full_name/.test(search) && !/email/.test(search), `on: the picker doesn't search the hidden email (${search})`);
+await page.screenshot({ path: `${OUT}/6-picker.png` });
+await page.keyboard.press("Escape");
 
 await browser.close();
