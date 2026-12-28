@@ -99,7 +99,7 @@ impl Shop {
         let (hold, reader) = (self.session().await, self.session().await);
         let recorder = Recorder::start(&hold, &reader).await.expect("start");
         Recording {
-            _hold: hold,
+            hold,
             reader,
             recorder,
         }
@@ -107,7 +107,7 @@ impl Shop {
 }
 
 struct Recording {
-    _hold: PostgresSession,
+    hold: PostgresSession,
     reader: PostgresSession,
     recorder: Recorder,
 }
@@ -124,8 +124,14 @@ impl Recording {
     }
 
     async fn stop(&mut self) -> RecordingReport {
-        self.tick().await;
-        self.recorder.finish(&self.reader).await.expect("finish");
+        let read = self.recorder.finish(&self.hold, &self.reader).await;
+        read.expect("finish");
+        self.recorder.report()
+    }
+
+    async fn late(&mut self) -> RecordingReport {
+        let read = self.recorder.finish_late(&self.hold, &self.reader).await;
+        read.expect("finish late");
         self.recorder.report()
     }
 }
@@ -465,6 +471,82 @@ async fn big_batches_are_listed_in_part_and_counted_in_full() {
     let report = rec.stop().await;
     assert_eq!(of(&report, "child"), (1_000, 9_000));
     assert_eq!(of(&report, "big"), (1_000, 4_000));
+}
+
+/// A transaction open at the start makes no old row look new, however many
+/// there are, and its own writes are found once it commits.
+#[tokio::test]
+async fn rows_written_before_do_not_hide_new_ones() {
+    let shop = Shop::new("before", "CREATE TABLE t (id int PRIMARY KEY, v int)").await;
+    let early = connect(&shop.name).await;
+    let ahead = "BEGIN; INSERT INTO t VALUES (-1, 0); SAVEPOINT a; INSERT INTO t VALUES (-2, 0)";
+    early.batch_execute(ahead).await.expect("early");
+    shop.run("INSERT INTO t SELECT g, 0 FROM generate_series(1, 5000) g")
+        .await;
+    // A row its open transaction locked, then removed in a savepoint.
+    let removing = connect(&shop.name).await;
+    let ahead =
+        "BEGIN; SELECT FROM t WHERE id = 7 FOR UPDATE; SAVEPOINT a; DELETE FROM t WHERE id = 7";
+    removing.batch_execute(ahead).await.expect("removing");
+    let mut rec = shop.record().await;
+    shop.run("UPDATE t SET v = 1 WHERE id = 3").await;
+    assert_eq!(sorted(&rec.look().await), ["~ t 3, 1 (was v=0)"]);
+    // A commit alone is something new to look at.
+    early.batch_execute("COMMIT").await.expect("early");
+    assert!(rec.recorder.tick(&rec.reader).await.expect("tick"));
+    removing.batch_execute("COMMIT").await.expect("removing");
+    let report = rec.stop().await;
+    assert_eq!(
+        sorted(&report),
+        ["+ t -1, 0", "+ t -2, 0", "- t 7, 0", "~ t 3, 1 (was v=0)"]
+    );
+    assert_eq!(report.tables[0].more, 0);
+}
+
+#[tokio::test]
+async fn nothing_written_after_stop_is_reported_and_nothing_waits_on_it() {
+    let shop = Shop::new(
+        "after",
+        "CREATE TABLE t (id int PRIMARY KEY); CREATE TABLE dropped (id int PRIMARY KEY)",
+    )
+    .await;
+    let mut rec = shop.record().await;
+    shop.run("INSERT INTO t VALUES (1)").await;
+    let at_stop = rec.stop().await;
+    assert_eq!(sorted(&at_stop), ["+ t 1"]);
+    shop.run("SET lock_timeout = '1s'").await;
+    shop.run("INSERT INTO t VALUES (2); ALTER TABLE t ADD COLUMN extra int")
+        .await;
+    shop.run("DROP TABLE dropped; CREATE TABLE made (id int); INSERT INTO made VALUES (1)")
+        .await;
+    assert_eq!(rec.late().await, at_stop);
+}
+
+/// A migration holding many tables costs the read at Stop a short wait for
+/// each, and a look none.
+#[tokio::test]
+async fn many_locked_tables_do_not_hold_up_the_rest() {
+    let shop = Shop::new("held", "CREATE TABLE t (id int PRIMARY KEY)").await;
+    let tables: Vec<String> = (0..20).map(|i| format!("held_{i}")).collect();
+    for table in &tables {
+        shop.run(&format!("CREATE TABLE {table} (id int PRIMARY KEY)"))
+            .await;
+    }
+    let mut rec = shop.record().await;
+    let migration = connect(&shop.name).await;
+    let lock = format!("BEGIN; LOCK TABLE {}", tables.join(", "));
+    migration.batch_execute(&lock).await.expect("lock");
+    shop.run("INSERT INTO t VALUES (1)").await;
+    let from = std::time::Instant::now();
+    assert_eq!(sorted(&rec.look().await), ["+ t 1"]);
+    assert!(
+        from.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        from.elapsed()
+    );
+    let report = rec.stop().await;
+    assert_eq!(sorted(&report), ["+ t 1"]);
+    assert_eq!(report.tables.len(), 21);
 }
 
 #[tokio::test]
