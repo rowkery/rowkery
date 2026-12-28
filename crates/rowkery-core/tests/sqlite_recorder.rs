@@ -146,7 +146,7 @@ fn a_rowid_used_again_or_renumbered_is_not_a_change() {
     );
     assert_eq!(
         lines(&stopped(&mut recorder)),
-        ["+ users u-c c@x.y NULL", "- users u-b b@x.y NULL"]
+        ["- users u-b b@x.y NULL", "+ users u-c c@x.y NULL"]
     );
 
     let mut recorder = SqliteRecorder::start(&file.path).expect("start");
@@ -173,7 +173,10 @@ fn tables_made_dropped_and_altered() {
          INSERT INTO search VALUES ('not listed');",
     );
     let report = stopped(&mut recorder);
-    assert_eq!(lines(&report), ["+ notes 1 x", "~ orders 2 total 7.5>8"]);
+    assert_eq!(
+        lines(&report),
+        ["+ notes 1 x", "~ orders 2 total 7.5>8 paid_at never>today"]
+    );
     let state = |name: &str| {
         let table = report.tables.iter().find(|t| t.name == name);
         table.map(|t| t.state.clone())
@@ -206,6 +209,180 @@ fn many_rows_are_counted_and_long_values_cut_where_they_differ() {
     let now = cut.row[0].as_deref().expect("text");
     assert!(now.starts_with("…é") && now.ends_with("éb"), "{now}");
     assert_eq!(changes.count(), 1001);
+}
+
+/// What `write` leaves listed, in a file of `sql`.
+fn after(sql: &str, write: &str) -> Vec<String> {
+    let file = file("wal", sql);
+    let mut recorder = SqliteRecorder::start(&file.path).expect("start");
+    file.write(write);
+    lines(&stopped(&mut recorder))
+}
+
+#[test]
+fn rows_written_again_as_they_were_are_not_listed() {
+    let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)";
+    let sql = format!("{SHOP} {many} INSERT INTO users SELECT 'k' || i, 'e' || i, NULL FROM n;");
+    let written = after(
+        &sql,
+        "INSERT OR REPLACE INTO users SELECT * FROM users;
+         INSERT OR REPLACE INTO users VALUES ('k7', 'new', NULL)",
+    );
+    assert_eq!(written, ["~ users k7 email e7>new"]);
+}
+
+#[test]
+fn a_replaced_row_is_compared_by_its_whole_values() {
+    let long = "a".repeat(20_000);
+    let sql = format!(
+        "CREATE TABLE pages (url TEXT PRIMARY KEY, body TEXT);
+         INSERT INTO pages VALUES ('/', '{long}1'), ('{long}x', 'x'), ('{long}y', 'y');"
+    );
+    let file = file("wal", &sql);
+    let mut recorder = SqliteRecorder::start(&file.path).expect("start");
+    file.write(&format!(
+        "INSERT OR REPLACE INTO pages VALUES ('/', '{long}2'), ('{long}y', 'z')"
+    ));
+    let report = stopped(&mut recorder);
+    let was: Vec<_> = report.moments[0]
+        .changes
+        .iter()
+        .map(|c| (c.kind, c.was[0].value.clone().expect("text")))
+        .collect();
+    assert_eq!(was.len(), 2);
+    assert!(was[0].1.ends_with("a1") && was[1].1 == "y", "{was:?}");
+}
+
+#[test]
+fn rows_of_a_table_without_a_key_that_only_moved_are_not_listed() {
+    let sql = "CREATE TABLE log (line TEXT, n INT);
+               INSERT INTO log VALUES ('a', 1), ('b', 2), ('b', 2), ('c', 3), ('d', 4);
+               DELETE FROM log WHERE line = 'a';";
+    assert!(after(sql, "VACUUM").is_empty());
+    // What is left of a write among them is still the rows that differ.
+    let mut written = after(sql, "DELETE FROM log WHERE line = 'c'; VACUUM");
+    assert_eq!(written, ["- log c 3"]);
+    written = after(sql, "INSERT INTO log VALUES ('b', 2); VACUUM");
+    assert_eq!(written, ["+ log b 2"]);
+}
+
+#[test]
+fn a_big_table_never_holds_up_the_app_and_is_read_at_stop() {
+    let sql = "CREATE TABLE big (id TEXT PRIMARY KEY, body);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000)
+         INSERT INTO big SELECT hex(randomblob(16)), i FROM n;";
+    let file = file("delete", sql);
+    let mut recorder = SqliteRecorder::start(&file.path).expect("start");
+    file.write("INSERT INTO big VALUES ('new', 'x')");
+    let from = std::time::Instant::now();
+    recorder.look().expect("look");
+    let took = from.elapsed();
+    assert!(took.as_millis() < 1_000, "{took:?}");
+    let state = recorder.report().tables[0].state.clone();
+    assert_eq!(state, TableState::AtStop);
+    assert_eq!(lines(&stopped(&mut recorder)), ["+ big new x"]);
+}
+
+#[test]
+fn a_row_that_came_and_went_stays_listed() {
+    let file = file("wal", SHOP);
+    let mut recorder = SqliteRecorder::start(&file.path).expect("start");
+    let mut look = |sql: &str| {
+        file.write(sql);
+        recorder.look().expect("look");
+        lines(&recorder.report())
+    };
+    look("INSERT INTO orders VALUES (9, 'job', 1)");
+    assert_eq!(
+        look("DELETE FROM orders WHERE id = 9"),
+        ["± orders 9 job 1"]
+    );
+    // Its id is taken again, and then more is written than is listed.
+    let again = look("INSERT INTO orders VALUES (9, 'other', 2)");
+    assert_eq!(again, ["± orders 9 job 1", "+ orders 9 other 2"]);
+    let many = look(
+        "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 2509)
+         INSERT INTO orders SELECT i, 'bulk', 1 FROM n",
+    );
+    assert_eq!(many[0], "± orders 9 job 1");
+    assert!(lines(&stopped(&mut recorder)).contains(&"± orders 9 job 1".to_string()));
+}
+
+#[test]
+fn a_reused_id_keeps_the_time_of_what_was_seen_first() {
+    let file = file("wal", SHOP);
+    let mut recorder = SqliteRecorder::start(&file.path).expect("start");
+    file.write("DELETE FROM users WHERE id = 'u-b'");
+    recorder.tick().expect("tick");
+    recorder.look().expect("look");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    file.write("INSERT INTO users VALUES ('u-c', NULL, NULL)");
+    let report = stopped(&mut recorder);
+    assert_eq!(report.moments.len(), 2);
+    assert_eq!(
+        lines(&report),
+        ["- users u-b b@x.y NULL", "+ users u-c NULL NULL"]
+    );
+}
+
+#[test]
+fn a_changed_schema_hides_no_write_and_makes_none_up() {
+    let written = after(
+        SHOP,
+        "ALTER TABLE orders RENAME COLUMN status TO state;
+         UPDATE orders SET state = 'sent' WHERE id = 1;
+         ALTER TABLE users ADD COLUMN plan TEXT DEFAULT 5;
+         ALTER TABLE users ADD COLUMN size INT AS (length(email));
+         UPDATE users SET plan = 'pro' WHERE id = 'u-b';
+         ALTER TABLE items RENAME COLUMN product TO thing;
+         UPDATE items SET qty = 7 WHERE thing = 'lamp';
+         ALTER TABLE log RENAME TO lines;
+         INSERT INTO lines VALUES ('three');",
+    );
+    let want = [
+        "~ items 1 lamp qty 1>7",
+        "+ lines three",
+        "~ orders 1 state paid>sent",
+        "~ users u-b plan 5>pro",
+    ];
+    assert_eq!(written, want);
+    // Another key: its rows can't be matched.
+    let file = file("wal", SHOP);
+    let mut recorder = SqliteRecorder::start(&file.path).expect("start");
+    file.write("DROP TABLE users; CREATE TABLE users (n INTEGER PRIMARY KEY, id TEXT)");
+    assert_eq!(stopped(&mut recorder).tables[0].state, TableState::Rebuilt);
+}
+
+#[test]
+fn keys_in_utf_16_and_keys_with_null() {
+    for encoding in ["UTF-16le", "UTF-16be", "UTF-8"] {
+        let sql = format!(
+            "PRAGMA encoding = '{encoding}';
+             CREATE TABLE words (word TEXT PRIMARY KEY, n INT) WITHOUT ROWID;
+             INSERT INTO words VALUES ('a', 1), ('ab', 1), ('ā', 1), ('Ȁ', 1), ('b', 1), ('｡', 1), ('😀', 1);"
+        );
+        let written = after(
+            &sql,
+            "UPDATE words SET n = 2 WHERE word IN ('ā', '😀'); INSERT INTO words VALUES ('é', 1)",
+        );
+        assert_eq!(written.len(), 3, "{encoding}: {written:?}");
+        for line in ["~ words ā n 1>2", "~ words 😀 n 1>2", "+ words é 1"] {
+            assert!(
+                written.contains(&line.to_string()),
+                "{encoding}: {written:?}"
+            );
+        }
+    }
+    let sql = "CREATE TABLE tags (name TEXT PRIMARY KEY, n INT);
+               INSERT INTO tags VALUES (NULL, 1), (NULL, 2), (NULL, 3), ('x', 4);";
+    let written = after(
+        sql,
+        "UPDATE tags SET n = 9 WHERE n = 2; DELETE FROM tags WHERE n = 1; INSERT INTO tags VALUES (NULL, 5)",
+    );
+    assert_eq!(
+        written,
+        ["- tags NULL 1", "~ tags NULL n 2>9", "+ tags NULL 5"]
+    );
 }
 
 #[test]

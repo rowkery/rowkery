@@ -12,7 +12,7 @@ It's made for your development or staging database. It works on Postgres and SQL
 
 Choose **View › Record Writes**, or **Record writes** in <kbd>⌘K</kbd>. A tab called **Recording** opens and starts at once. Now use your app. Most rows show up in the tab a second or two after they're written. In a big table they can take about 10 seconds, or wait until you stop.
 
-Press **Stop** when you're done (or choose **Stop recording** in <kbd>⌘K</kbd>). Rowkery then reads the tables once more, as they were when you pressed Stop, so nothing written later gets in. On Postgres, the server's last numbers can take up to 10 seconds more; you can read the list meanwhile.
+Press **Stop** when you're done (or choose **Stop recording** in <kbd>⌘K</kbd>). Rowkery then reads the tables once more, as they were when you pressed Stop, so nothing written later gets in. (On SQLite, a write that lands within the next second can still get in.) On Postgres, the server's last numbers can take up to 10 seconds more; you can read the list meanwhile.
 
 A recording stops by itself after 10 minutes. It also stops when you close its tab, and ends when you close the window or switch to another connection or database. **Record** starts a new list and replaces the last one.
 
@@ -69,6 +69,8 @@ While a recording runs, Postgres can't clean up old versions of rows anywhere in
 
 SQLite says that something was written, but not what, so Rowkery compares the file with how it was at Record. A table that takes longer than a moment to compare is read when you stop, and its rows all show under the time of the last write.
 
-- **In WAL mode** your app is never held up. The `-wal` file can't shrink until the recording ends.
-- **In any other mode** Rowkery first copies the file to a temporary one, which is deleted when the recording ends. It does this for files up to 1 GB. Your app's writes may wait for a moment while a table is read, and longer for the last read when you press Stop: about a second and a half for 4 million rows in our tests.
+- **In WAL mode** your app's reads and writes are never held up. The `-wal` file can't shrink until the recording ends, so it grows with everything your app writes meanwhile. A `wal_checkpoint(TRUNCATE)` or a switch to another journal mode waits or fails until then.
+- **In any other mode** Rowkery first copies the file to a temporary one, which is deleted when the recording ends. It does this for files up to 1 GB. Your app can't write while a table is read: up to about 0.15 seconds a table while you record, and for the whole of the last read when you press Stop. If your app sets a busy timeout (`PRAGMA busy_timeout`) it waits, and otherwise the write fails with "database is locked".
+- **The last read** took 1.5 to 2 seconds in our tests for 4 million rows with an integer key, and 5 to 6 seconds for 1 million with a random text key, such as a UUID.
+- **A table without a primary key** has only SQLite's own row numbers to go by, and those can change. Rows that only got a new number aren't listed. If a deleted row's number went to a new row, the two show as one changed row. Past 500,000 changed rows it can't be compared.
 - **A row saved again with the same values** doesn't show, and neither do full-text and other virtual tables.
