@@ -3124,8 +3124,6 @@ fn run_sql_file(
 /// server sessions to show.
 const PLAN_WOULD_WRITE: &str = "Working out this plan would change data (a function in it writes), so Rowkery stopped it. Nothing was changed.";
 
-const RECORD_SQLITE: &str = "Recording a SQLite file isn't possible yet";
-
 /// The Sessions target of a MySQL window; `None` for any other window.
 fn mysql_sessions(state: &CoreState, window_id: &str) -> Option<sessions::MysqlTarget> {
     let Some(WindowTarget::Mysql {
@@ -3199,6 +3197,14 @@ fn postgres_target(
             })
         }
     }
+}
+
+fn recording_source(state: &CoreState, window_id: &str) -> Result<recording::Source, String> {
+    if let Some(WindowTarget::Sqlite { path, .. }) = state.windows.get(window_id) {
+        return Ok(recording::Source::Sqlite(path.clone()));
+    }
+    postgres_target(state, window_id, "")
+        .map(|target| recording::Source::Postgres(Box::new(target)))
 }
 
 fn force_stop(runtime: &Handle, slot: &CancelSlot) {
@@ -4405,13 +4411,13 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
             window_id,
             limit,
             respond_to,
-        } => match postgres_target(state, &window_id, RECORD_SQLITE) {
-            Ok(target) => {
+        } => match recording_source(state, &window_id) {
+            Ok(source) => {
                 state.next_recording_id += 1;
                 let started = recording::Recording::start(
                     state.next_recording_id,
                     &state.runtime,
-                    target,
+                    source,
                     limit,
                     state.recordings.remove(&window_id),
                     respond_to,

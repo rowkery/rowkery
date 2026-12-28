@@ -5,7 +5,7 @@ use rowkery_core::recording::ChangeKind;
 struct Shop {
     bridge: CoreBridge,
     database: String,
-    file: NamedTempFile,
+    _file: NamedTempFile,
     _guard: MutexGuard<'static, ()>,
 }
 
@@ -52,7 +52,7 @@ fn shop(test: &str) -> Option<Shop> {
         eprintln!("skip {test} (set ROWKERY_PG_HOST)");
         return None;
     }
-    let (_guard, file, _path) = test_guard();
+    let (_guard, _file, _path) = test_guard();
     let bridge = CoreBridge::spawn();
     let database = format!("it_{test}");
     for (id, database) in [
@@ -84,7 +84,7 @@ fn shop(test: &str) -> Option<Shop> {
     Some(Shop {
         bridge,
         database,
-        file,
+        _file,
         _guard,
     })
 }
@@ -234,11 +234,10 @@ fn a_recording_whose_connection_goes_keeps_what_it_saw() {
 }
 
 #[test]
-fn a_recording_needs_two_places_and_a_postgres_window() {
+fn a_recording_needs_two_places() {
     let Some(shop) = shop("rec_cap") else {
         return;
     };
-    let bridge = &shop.bridge;
     // All but one place taken, as by tabs in the middle of something.
     let runtime = Runtime::new().expect("runtime");
     let pool = SharedPool::default();
@@ -257,7 +256,7 @@ fn a_recording_needs_two_places_and_a_postgres_window() {
         let recording = crate::recording::Recording::start(
             1,
             runtime.handle(),
-            target,
+            crate::recording::Source::Postgres(Box::new(target)),
             limit,
             None,
             respond_to,
@@ -270,12 +269,20 @@ fn a_recording_needs_two_places_and_a_postgres_window() {
     assert!(refused.contains("connections"), "{refused}");
     drop(taken);
     assert_eq!(start().1, Ok(()));
+}
 
+#[test]
+fn a_sqlite_window_records_its_file() {
+    let (_guard, file, _path) = test_guard();
+    let app = rusqlite::Connection::open(file.path()).expect("open");
+    let write = |sql: &str| app.execute_batch(sql).expect("write");
+    write("CREATE TABLE rec (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO rec VALUES (1, 'one')");
+    let bridge = &CoreBridge::spawn();
     let sqlite = ConnectionRecord::Sqlite(SqliteConnection {
         id: "lite".into(),
         name: "lite".into(),
         sample: false,
-        path: shop.file.path().to_string_lossy().into(),
+        path: file.path().to_string_lossy().into(),
         environment: None,
         safe_mode: Default::default(),
         allow_mcp: false,
@@ -289,7 +296,26 @@ fn a_recording_needs_two_places_and_a_postgres_window() {
     bridge
         .upsert_connection(sqlite, ConnectionSecrets::default())
         .expect("save");
-    bridge.open_window("s", "lite", None).expect("open");
-    let refused = bridge.start_recording("s").expect_err("SQLite");
-    assert!(refused.contains("SQLite"), "{refused}");
+    bridge.open_window("w", "lite", None).expect("open");
+
+    bridge.start_recording("w").expect("start");
+    write("INSERT INTO rec VALUES (2, 'two')");
+    let live = wait_for(bridge, |s| rows(s) == 1);
+    assert_eq!(live.phase, RecordingPhase::Recording);
+    write("UPDATE rec SET v = 'uno' WHERE id = 1");
+    bridge.stop_recording("w");
+    let done = wait_for(bridge, |s| s.phase == RecordingPhase::Done);
+    assert_eq!((done.ended, rows(&live)), (Some(RecordingEnd::Stopped), 1));
+    assert_eq!(rows(&bridge.recording("w", None).expect("state")), 2);
+
+    // The file goes: what was seen stays.
+    bridge.start_recording("w").expect("start");
+    write("DELETE FROM rec WHERE id = 1");
+    wait_for(bridge, |s| rows(s) == 1);
+    std::fs::remove_file(file.path()).expect("remove");
+    let lost = wait_for(bridge, |s| s.phase == RecordingPhase::Done);
+    assert!(matches!(lost.ended, Some(RecordingEnd::Lost { .. })));
+    assert_eq!(rows(&lost), 1);
+    bridge.close_window("w");
+    std::env::remove_var("ROWKERY_CONFIG_DIR");
 }

@@ -110,6 +110,6 @@ describe("the words", () => {
       "1 more row in orders isn't listed.",
       "Up to 3 rows may have been added to orders and removed again unseen.",
     ]);
-    expect(tableNotes(table({ schema: "app", state: { kind: "at_stop" } }), true)[0]).toContain("app.orders was written to, but");
+    expect(tableNotes(table({ schema: "app", state: { kind: "at_stop" } }), true)[0]).toContain("app.orders is too big or was locked, and");
   });
 });

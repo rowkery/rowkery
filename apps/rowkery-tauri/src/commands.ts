@@ -579,8 +579,8 @@ export const COMMANDS: Command[] = [
     title: (s) => (s.recording ? "Stop recording" : "Record writes"),
     menuTitle: (s) => (s.recording ? "Stop Recording" : "Record Writes"),
     synonyms: ["record", "recording", "watch", "writes", "changes", "changed rows", "what changed", "track", "capture", "audit"],
-    // Postgres only so far.
-    canRun: (s) => s.connected && !!s.connection?.postgres,
+    // Not on MySQL.
+    canRun: (s) => s.connected && !s.connection?.mysql,
   },
   {
     id: "presenting",

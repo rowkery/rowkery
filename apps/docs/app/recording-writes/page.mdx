@@ -6,13 +6,13 @@ export const metadata = { title: "Recording writes" };
 
 <p className="lead">Press Record, use your app, press Stop, and read every row it wrote: what was added, what was removed, and what changed, with the old value next to the new one. It answers "what did that button actually do?" without reading the code or the logs.</p>
 
-It's made for your development or staging database. It works on Postgres connections; SQLite, MySQL and MariaDB aren't covered yet.
+It's made for your development or staging database. It works on Postgres and SQLite connections, not on MySQL or MariaDB.
 
 ## Record
 
 Choose **View › Record Writes**, or **Record writes** in <kbd>⌘K</kbd>. A tab called **Recording** opens and starts at once. Now use your app. Most rows show up in the tab a second or two after they're written. In a big table they can take about 10 seconds, or wait until you stop.
 
-Press **Stop** when you're done (or choose **Stop recording** in <kbd>⌘K</kbd>). Rowkery then reads the tables once more, as they were when you pressed Stop, so nothing written later gets in. Reading the last numbers can take up to 10 seconds more; you can read the list meanwhile.
+Press **Stop** when you're done (or choose **Stop recording** in <kbd>⌘K</kbd>). Rowkery then reads the tables once more, as they were when you pressed Stop, so nothing written later gets in. (On SQLite, a write that lands within the next second can still get in.) On Postgres, the server's last numbers can take up to 10 seconds more; you can read the list meanwhile.
 
 A recording stops by itself after 10 minutes. It also stops when you close its tab, and ends when you close the window or switch to another connection or database. **Record** starts a new list and replaces the last one.
 
@@ -37,7 +37,7 @@ While you're [Presenting](/sensitive-columns-and-presenting/), columns marked se
 
 ## It records everyone
 
-Postgres doesn't keep which program wrote a row, so the list has every write to the database while you recorded: your app, its background jobs, a teammate on the same staging database, and your own edits in Rowkery.
+Neither database keeps which program wrote a row, so the list has every write to the database while you recorded: your app, its background jobs, a teammate on the same staging database, and your own edits in Rowkery.
 
 ## What it can't show
 
@@ -45,9 +45,9 @@ When something can't be listed, a line at the end of the list says so.
 
 - **Several changes to one row** show as one, from what it held at Record to what it holds now, under the time of the last one. An order added and then cancelled is one added row that says cancelled.
 - **Writes that were rolled back** don't show.
-- **A row added and removed within a second or so** can be missed. Rowkery then gives the most there can have been, from the server's own counters. Those also count rolled-back writes.
-- **A table without a primary key** has no way to tell which row is which, so a changed row shows as one removed and one added.
-- **A table that was emptied** (`TRUNCATE`) or dropped can't show the rows it held. A table that was rebuilt, by changing a column's type for example, can't be compared.
+- **A row added and removed within a second or so** can be missed. On Postgres, Rowkery then gives the most there can have been, from the server's own counters. Those also count rolled-back writes. SQLite has no such counters, so there it can't tell.
+- **A Postgres table without a primary key** has no way to tell which row is which, so a changed row shows as one removed and one added.
+- **A dropped table** doesn't show the rows it held, and neither does a Postgres table that was emptied with `TRUNCATE`. A table that was rebuilt, by changing a column's type for example, can't be compared.
 - **Big or locked tables** aren't read while you record. If they were written to, their rows show after Stop.
 - **Many rows:** for each table the list holds up to 1,000 added or changed rows and 1,000 removed ones, and 5,000 rows in all (fewer when they hold a lot of text). When it's full, rows written later are only counted, and it says so.
 - **Long values** are cut at 2,000 characters, around the part that changed.
@@ -59,6 +59,18 @@ If the connection drops, you keep the rows seen until then.
 
 It only reads, in read-only transactions, and it adds nothing to your database: no triggers, no extension, no settings to change. Any login that can read the tables will do.
 
+### On Postgres
+
 It uses two sessions of its own, out of the 10 Rowkery opens per connection. It never blocks your app's reads and writes. A migration that changes a table may wait while that table is being read: up to 2 seconds while you record, and up to a minute for a big one after you press Stop. When it's the table that is locked, Rowkery moves on and reads it after Stop.
 
 While a recording runs, Postgres can't clean up old versions of rows anywhere in that database, as with any long transaction. That's the reason for the 10-minute limit, and why it's better kept away from a busy production database.
+
+### On SQLite
+
+SQLite says that something was written, but not what, so Rowkery compares the file with how it was at Record. A table that takes longer than a moment to compare is read when you stop, and its rows all show under the time of the last write.
+
+- **In WAL mode** your app's reads and writes are never held up. The `-wal` file can't shrink until the recording ends, so it grows with everything your app writes meanwhile. A `wal_checkpoint(TRUNCATE)` or a switch to another journal mode waits or fails until then.
+- **In any other mode** Rowkery first copies the file to a temporary one, which is deleted when the recording ends. It does this for files up to 1 GB. Your app can't write while a table is read: up to about 0.15 seconds a table while you record, and for the whole of the last read when you press Stop. If your app sets a busy timeout (`PRAGMA busy_timeout`) it waits, and otherwise the write fails with "database is locked".
+- **The last read** took 1.5 to 2 seconds in our tests for 4 million rows with an integer key, and 5 to 6 seconds for 1 million with a random text key, such as a UUID.
+- **A table without a primary key** has only SQLite's own row numbers to go by, and those can change. Rows that only got a new number aren't listed. If a deleted row's number went to a new row, the two show as one changed row. Past 500,000 changed rows it can't be compared.
+- **A row saved again with the same values** doesn't show, and neither do full-text and other virtual tables.

@@ -30,7 +30,7 @@ export function clock(ms: number): string {
 }
 
 export function tableName(t: Pick<RecordedTable, "schema" | "name">): string {
-  return t.schema === "public" ? t.name : `${t.schema}.${t.name}`;
+  return t.schema === "public" || t.schema === "main" ? t.name : `${t.schema}.${t.name}`;
 }
 
 /** What the recording is doing, once it isn't recording any more. */
@@ -61,7 +61,7 @@ export function tableNotes(t: RecordedTable, lost: boolean): string[] {
       out.push(`${name} was created while recording.`);
       break;
     case "dropped":
-      out.push(`${name} was dropped. The rows it held can't be listed.`);
+      out.push(`${name} was dropped. The rows it held aren't listed.`);
       break;
     case "emptied":
       out.push(`${name} was emptied or rebuilt. The rows it held before can't be listed.`);
@@ -72,8 +72,8 @@ export function tableNotes(t: RecordedTable, lost: boolean): string[] {
     case "at_stop":
       out.push(
         lost
-          ? `${name} was written to, but the connection went before it was read.`
-          : `${name} was written to. It's too big or locked to read now, so its rows come when you stop.`,
+          ? `${name} is too big or was locked, and the connection went before it was read.`
+          : `${name} is too big or locked to read while recording. What was written to it comes when you stop.`,
       );
       break;
     case "unread":

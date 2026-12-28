@@ -4902,7 +4902,7 @@ export function Workspace({
           ) : isHealthTab ? (
             <HealthBar model={health} />
           ) : isRecordingTab ? (
-            <RecordingBar model={recording} database={marksDb ?? ""} active={active} ready={connected && activeConnection?.kind === "postgres"} />
+            <RecordingBar model={recording} database={activeConnection?.kind === "sqlite" ? (activeConnection.path.split(/[\\/]/).pop() ?? "") : (marksDb ?? "")} active={active} ready={connected && activeConnection?.kind !== "mysql"} />
           ) : isImportTab ? (
             <div className="sessions-bar" data-import-bar>
               <span className="sessions-title">Import</span>

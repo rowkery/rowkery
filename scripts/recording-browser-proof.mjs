@@ -6,9 +6,9 @@
 // tables; the same command stops it too. A start that fails keeps the last
 // recording's rows and says why. Closing the tab stops it, and Undo brings
 // its rows back. Presenting hides sensitive columns. Wide and long rows,
-// 1,200 rows at once, a lost connection, and no recording on SQLite. Light
+// 1,200 rows at once, a lost connection, a SQLite file, and no recording on MySQL. Light
 // and dark. That the rows are right is proved by `cargo test -p rowkery-core
-// --test postgres_recorder`.
+// --test postgres_recorder --test sqlite_recorder`.
 //
 //   cd apps/rowkery-tauri && npx vite --port 1420 &
 //   node scripts/recording-browser-proof.mjs [outDir]
@@ -44,6 +44,7 @@ function stubTauri() {
       masked_columns: { shop_dev: ["public.customers.email"] },
     },
     { kind: "sqlite", id: "lite", name: "notes", path: "/tmp/notes.sqlite" },
+    { kind: "mysql", id: "my", name: "legacy", host: "localhost", port: 3306, database: "legacy", username: "root" },
   ];
   const T = {
     orders: ["id", "ref", "customer_id", "status", "total", "note", "created_at"],
@@ -363,7 +364,15 @@ await shot("10-small");
 
 await connect("notes");
 await page.waitForTimeout(200);
-check((await text("[data-recording-empty]")).startsWith("Recording works on Postgres only"), "SQLite: the tab says it can't yet");
+check((await text("[data-recording-empty]")).startsWith("Press Record"), "on another connection the list starts over");
+await $("[data-recording-start]").click();
+await state("recording");
+await push("placed");
+await $("[data-recording-row]").first().waitFor();
+check((await text("[data-recording-total]")).endsWith("writing to notes.sqlite"), "SQLite records too, by its file's name");
+await connect("legacy");
+await page.waitForTimeout(200);
+check((await text("[data-recording-empty]")).includes("not on MySQL"), "MySQL: the tab says it can't");
 check(await $("[data-recording-start]").isDisabled(), "…and Record is off");
 
 await browser.close();
