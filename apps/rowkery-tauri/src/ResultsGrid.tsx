@@ -35,6 +35,7 @@ import { Row, type ColumnLooks } from "./GridRow";
 import { COL_DEFAULT, COL_MIN_WIDTH, ROW_HEIGHT, WIDTH_SAMPLE_ROWS, columnWindow, initialWidths } from "./gridLayout";
 import { selRect, single, type CellPos, type Selection } from "./gridSelection";
 import type { EditTarget, GridEditing, GridFilterOp, KeyColumns, QuickLookView } from "./gridTypes";
+import { CanvasRows, LightRows, type Engine } from "./gridtest/bodies";
 import "./ResultsGrid.css";
 
 const EMPTY_ROWS = new ResultRows();
@@ -89,6 +90,8 @@ function findIn(
 }
 
 interface Props {
+  /** Grid speed test only: what draws the rows. */
+  engine?: Engine;
   result: QueryResultDto | null;
   /** Staged edits and the editors (table tabs); null where rows can't be edited at all. */
   editing?: GridEditing | null;
@@ -215,6 +218,7 @@ function isAppend(before: QueryResultDto | null, result: QueryResultDto | null):
 export const ResultsGrid = memo(ResultsGridView);
 
 function ResultsGridView({
+  engine = "today",
   result,
   editing,
   importRows,
@@ -635,6 +639,7 @@ function ResultsGridView({
 
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
+    enabled: engine === "today",
     getScrollElement: () => parentRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 6,
@@ -1499,7 +1504,14 @@ function ResultsGridView({
                 renderEditor((preview.length + inserts.findIndex((x) => "insert" in editor.target && x.id === editor.target.insert)) * ROW_HEIGHT)}
             </div>
           )}
-          <div
+          {engine !== "today" &&
+            (() => {
+              const Body = engine === "canvas" ? CanvasRows : LightRows;
+              return (
+                <Body scroller={parentRef} rows={rows} widths={widths} offsets={colOffsets} gutter={gutterWidth} looks={looks} header={HEADER_HEIGHT} />
+              );
+            })()}
+          {engine === "today" && <div
             ref={bodyRef}
             data-testid="rg-body"
             className="rg-body"
@@ -1549,7 +1561,7 @@ function ResultsGridView({
               );
             })}
             {editor && "row" in editor.target && renderEditor(editor.target.row * ROW_HEIGHT)}
-          </div>
+          </div>}
           {rowCount === 0 && emptyNote && (
             <div className="rg-empty" data-empty-filter>
               {emptyNote}

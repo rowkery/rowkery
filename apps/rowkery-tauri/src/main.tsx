@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import React, { useEffect } from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
+import { GridTest } from "./gridtest/GridTest";
 import { RenderErrorBoundary } from "./ErrorBoundary";
 import { FatalError } from "./FatalError";
 import { isMacPlatform } from "./platform";
@@ -16,6 +16,7 @@ import { initWindowChrome } from "./windowChrome";
 import { initTheme } from "./theme";
 import { installStrayErrorToast } from "./notify";
 // IBM Plex Sans and Mono, the website's faces, self-hosted (no font requests leave the app).
+import "./App.css";
 import "@fontsource/ibm-plex-sans/400.css";
 import "@fontsource/ibm-plex-sans/500.css";
 import "@fontsource/ibm-plex-sans/600.css";
@@ -132,14 +133,20 @@ function ShowWhenPainted({ children }: { children: React.ReactNode }) {
 // the system draws the window's controls (Linux / Windows), so the first
 // render leaves no room for ours when it does.
 // And the appearance (config.json's theme), so the first render wears it.
-void Promise.allSettled([initPersist(), initWindowChrome(), initTheme()]).finally(() => {
+void Promise.allSettled([
+  initPersist(),
+  initWindowChrome(),
+  initTheme(),
+  // Before the grid sizes its columns, so all three get the same widths.
+  ...["400 12px 'IBM Plex Mono'", "400 12px 'IBM Plex Sans'", "500 12px 'IBM Plex Sans'", "600 12px 'IBM Plex Sans'"].map((f) => document.fonts.load(f)),
+]).finally(() => {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
       <ShowWhenPainted>
         <RenderErrorBoundary
           fallback={(err) => <FatalError error={err} />}
         >
-          <App />
+          <GridTest />
         </RenderErrorBoundary>
       </ShowWhenPainted>
     </React.StrictMode>,

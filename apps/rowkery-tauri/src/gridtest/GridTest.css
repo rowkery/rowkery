@@ -1,0 +1,91 @@
+.gt {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 var(--sans);
+  user-select: none;
+}
+
+.gt-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  /* Clear of the traffic lights. */
+  padding: 0 16px 0 92px;
+  background: var(--canvas);
+}
+
+.gt-bar button {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.gt-pick {
+  display: flex;
+  gap: 2px;
+  border-radius: 8px;
+  padding: 2px;
+  background: var(--fill);
+}
+
+.gt-pick button[aria-checked="true"] {
+  background: var(--sel);
+}
+
+.gt-bar .gt-run {
+  min-width: 130px;
+  background: var(--acc);
+  color: var(--onfill);
+}
+
+.gt-machine {
+  margin-left: auto;
+  color: var(--mute);
+}
+
+.gt-results {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 16px 48px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gt-results table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.gt-results th,
+.gt-results td {
+  padding: 4px 0 4px 18px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.gt-results th {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.gt-results :is(th, td):first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.gt-sheet {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}

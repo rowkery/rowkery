@@ -1964,6 +1964,38 @@ fn os_version() -> Option<String> {
     None
 }
 
+/// Grid speed test (branch feat/grid-canvas-test): what the numbers were taken on.
+#[derive(serde::Serialize)]
+struct GridTestMachine {
+    os: &'static str,
+    os_version: Option<String>,
+    arch: &'static str,
+    /// The fastest the screen showing the window can refresh.
+    screen_hz: Option<isize>,
+}
+
+#[cfg(target_os = "macos")]
+fn screen_hz() -> Option<isize> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.maximumFramesPerSecond())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_hz() -> Option<isize> {
+    None
+}
+
+/// A sync command: it runs on the main thread, as AppKit wants.
+#[tauri::command]
+fn grid_test_machine() -> GridTestMachine {
+    GridTestMachine {
+        os: std::env::consts::OS,
+        os_version: os_version(),
+        arch: std::env::consts::ARCH,
+        screen_hz: screen_hz(),
+    }
+}
+
 /// App items of the macOS menu bar, generated from `src/commands.ts`
 /// (`menuSpec`; `npm test` fails when this file is stale): each submenu in
 /// order, with its items and separators.
@@ -2423,6 +2455,7 @@ pub fn run(mut timings: Timings) {
             save_ui_state,
             take_config_notice,
             app_info,
+            grid_test_machine,
             open_repo_page,
             timings_origin,
             rust_marks,
