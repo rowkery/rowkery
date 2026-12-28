@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import {
   cellAfter,
+  cellId,
   isInside,
   JSON_KEYS_MAX,
   jsonMembers,
@@ -23,9 +24,9 @@ const COLUMNS = [
 ];
 const rowsOf = (docs: (string | null)[]) =>
   ResultRows.fromValues(docs.map((d, i): Value[] => [{ Int: i }, d === null ? { Null: null } : { Text: d }, { Text: "t" }]));
-const scan = (rows: ResultRows, id: string, before: string[] = []) => {
+const scan = (rows: ResultRows, id: string, before: JsonGroup | null = null, done = true) => {
   const s = scanFor(id, rows);
-  return s.group(id, before, s.read(rows, Infinity));
+  return s.group(id, before, s.read(rows, Infinity) && done);
 };
 const open = (rows: ResultRows, ...groups: JsonGroup[]) => {
   const view = viewCells(COLUMNS, openableColumns(COLUMNS, rows), new Map(groups.map((g) => [g.id, g])));
@@ -84,7 +85,30 @@ describe("opened", () => {
 
   test("a key from later rows joins at the end; the ones that show stay put", () => {
     const more = rowsOf(['{"zip":1,"app":"5"}', '{"n":1}']);
-    expect(scan(more, "[1]", ["app", "n"]).keys.map((k) => k.key)).toEqual(["app", "n", "zip"]);
+    const names = (g: JsonGroup) => g.keys.map((k) => k.key);
+    const before = scan(rowsOf(['{"app":"4","n":2,"old":{"a":1}}']), "[1]");
+    // While rows still come in, a key they don't have yet keeps its place and its type.
+    const during = scan(more, "[1]", before, false);
+    expect(names(during)).toEqual(["app", "n", "old", "zip"]);
+    expect(during.keys[2]).toEqual(before.keys[2]);
+    expect(names(scan(more, "[1]", during))).toEqual(["app", "n", "zip"]);
+  });
+
+  test("an edit's own key counts, an empty object doesn't open", () => {
+    const rows = rowsOf(['{"app":"4","none":{}}']);
+    const s = scanFor("[1]", rows);
+    const g = s.group("[1]", null, s.read(rows, Infinity));
+    expect(g.keys.map((k) => k.opens)).toEqual([false, false]);
+    s.add('{"app":"4","mine":1}');
+    expect(s.group("[1]", g, true).keys.map((k) => k.key)).toEqual(["app", "none", "mine"]);
+  });
+
+  test("two columns of one name keep apart", () => {
+    const twice = [COLUMNS[1]!, COLUMNS[1]!];
+    const rows = ResultRows.fromValues([[{ Text: '{"n":1}' }, { Text: '{"n":2}' }]]);
+    const { cells, columns } = viewCells(twice, [true, true], new Map(["[0]", "[1]"].map((id) => [id, scan(rows, id)])));
+    expect(columns.map((c) => c.name)).toEqual(["meta.n", "meta.n"]);
+    expect(new Set(cells.map(cellId)).size).toBe(2);
   });
 
   test("hundreds of keys: the most common show, the last column has the rest and says how many", () => {

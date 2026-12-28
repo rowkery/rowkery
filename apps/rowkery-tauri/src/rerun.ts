@@ -20,6 +20,9 @@ export interface RerunMarks {
   unsure: boolean;
 }
 
+/** The marks as the grid reads them, a row at a time (an opened json column works its keys' out as they are asked for). */
+export type GridMarks = Omit<RerunMarks, "changed"> & { changed: Pick<RerunMarks["changed"], "get"> };
+
 /** Which ends of a result the table goes on past (its page, a LIMIT, an OFFSET). */
 export interface Cut {
   head: boolean;
@@ -168,7 +171,7 @@ export function oldText(was: string | null): string {
 
 /** The changed cells of a row that may show: Presenting hides some columns' marks with their values. */
 export function shownChanges(
-  marks: RerunMarks,
+  marks: GridMarks,
   row: number,
   hidden: readonly boolean[],
 ): ReadonlyMap<number, string | null> | undefined {
@@ -191,7 +194,7 @@ export function rerunSummary(marks: RerunMarks, hidden: readonly boolean[]): str
 
 /** The next mark after `from` in the rows as shown, wrapping round: a changed cell, or a new row's first. */
 export function nextMark(
-  marks: RerunMarks,
+  marks: GridMarks,
   shown: ResultRows,
   hidden: readonly boolean[],
   from: { row: number; col: number } | null,

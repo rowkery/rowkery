@@ -62,14 +62,16 @@ function stubTauri() {
           return { database: "shop", catalog, elapsed_ms: 2, cached: false, open_seq: 1 };
         case "reads_only":
           return true;
-        case "reads_only":
-          return true;
         case "apply_changes":
           return { status: "committed", inserted: 0, updated: args.changes.length, deleted: 0, elapsed_ms: 3 };
         case "browse_table_sql":
           return `SELECT * FROM public.${args.table}${args.after?.id ? ` WHERE id > ${args.after.id.Int}` : ""} ORDER BY id LIMIT ${args.limit};`;
         case "run_query": {
+          await window.__HOLD__;
           const wide = /events/.test(args.sql);
+          // A join of two tables that both have a `meta`.
+          if (/JOIN/.test(args.sql))
+            return { columns: [COLS[0], COLS[2], COLS[2]].map((c) => ({ name: c.name, type_name: c.type_name })), rows: [[1, 10], [2, 30], [3, 20]].map(([a, b]) => [{ Int: a }, text(`{"n": ${a}}`), text(`{"n": ${b}, "none": {}}`)]), row_count: 3, elapsed_ms: 3, error: null, cancelled: false };
           const after = Number(/id > (\d+)/.exec(args.sql)?.[1] ?? 0);
           const all = wide ? events() : /refunds/.test(args.sql) ? [] : orders();
           const rows = all.filter((r) => r[0].Int > after).slice(0, Number(/LIMIT (\d+)/i.exec(args.sql)?.[1] ?? 1e9));
@@ -138,19 +140,38 @@ await toggle("device");
 await settle();
 check((await headers()).includes("meta.device.build") && (await text(0, await at("meta.device.build"))) === "9007199254740993", "a key opens in turn, every digit kept");
 await page.mouse.move(700, 20);
+await page.waitForTimeout(250);
 await shot("1-open-light");
 
 // 2. Later pages: a new key joins at the end, nothing else moves.
 const before = await lefts();
-await page.click(cell(3, 0));
+const loaded = async (n) => {
+  await page.waitForFunction(([w, n]) => document.querySelector(w).dataset.rowCount === n, [`${ws} [data-testid="results-grid-wrap"]`, String(n)]);
+  await page.waitForTimeout(400);
+};
+await page.evaluate(() => void (window.__HOLD__ = new Promise((r) => (window.__GO__ = r))));
 await page.click(`${ws} [data-load-more]`);
-await page.waitForFunction((w) => document.querySelector(w).dataset.rowCount === "2000", `${ws} [data-testid="results-grid-wrap"]`);
-await page.waitForTimeout(400);
+await page.dblclick(cell(3, await at("placed_at")));
+const typing = `${ws} [data-cell-editor] input, ${ws} input[data-cell-editor]`;
+await page.fill(typing, "TYPED");
+await page.evaluate(() => window.__GO__());
+await loaded(2000);
+check((await page.inputValue(typing)) === "TYPED", "a value being typed stays when a page brings a new key");
+await page.keyboard.press("Escape");
+await page.click(cell(3, 0));
 const after = await lefts();
 const keys = (await headers()).filter((h) => h.startsWith("meta"));
 check(keys.join() === "meta.app,meta.channel,meta.total,meta.note,meta.device.os,meta.device.build,meta.coupon,meta (other)", `the next page's new key joins at the end (${keys})`);
 check(["id", "status", "meta.app", "meta.total", "meta.device.build"].every((h) => before[h] === after[h]), "the keys that showed stay where they were");
-check(!!(await page.$(`${cell(3, 0)}[data-active]`)), "and the ring stays");
+await page.click(cell(5, 3), { modifiers: ["Shift"] });
+const block = () => page.$$eval(`${ws} [data-row] [data-col][data-selected]`, (e) => e.length);
+const picked = await block();
+const scrollTo = (y) => page.$eval(`${ws} [data-testid="results-grid-wrap"]`, (e, y) => (e.scrollTop = y), y);
+await scrollTo(1e6);
+await loaded(2500);
+await scrollTo(0);
+await settle();
+check(picked === 12 && (await block()) === 12, `a selected block stays when a page loads (${picked}, ${await block()})`);
 
 // 3. Copy, and Quick Look.
 await page.click(cell(0, 4));
@@ -205,6 +226,20 @@ await page.keyboard.press("Control+S");
 await page.waitForTimeout(400);
 const sent = await page.evaluate(() => window.__CALLS__.filter(([c]) => c === "apply_changes").at(-1)?.[1].changes);
 check(sent?.length === 1 && String(sent[0].key[0].value.Int) === id && /kiosk/.test(JSON.stringify(sent[0])), `the commit names the row that was edited (${id}, ${JSON.stringify(sent)?.slice(0, 160)})`);
+
+// An edit's own new key gets a column, and the cell menu has what the keyboard does.
+await page.click(cell(2, 3));
+await page.keyboard.press("Enter");
+await page.waitForSelector(`${ws} [data-cell-editor="json"] textarea`);
+await page.fill(`${ws} [data-cell-editor="json"] textarea`, '{"app": "9", "brandnew": 1}');
+await page.keyboard.press("Control+Enter");
+await settle();
+check((await headers()).includes("meta.brandnew") && !!(await page.$(`${cell(2, await at("meta.brandnew"))}[data-edited]`)), `a key only the edit has shows, marked (${await headers()})`);
+await page.click(cell(1, 3), { button: "right" });
+await settle();
+const menu = await page.$$eval('[role="menuitem"]', (els) => els.map((e) => [e.textContent, e.getAttribute("aria-disabled") ?? String(e.disabled ?? false)].join(":")));
+check(menu.some((m) => /^Edit cell.*:false/.test(m)) && menu.some((m) => /^Duplicate row.*:false/.test(m)) && !menu.some((m) => /^Set NULL.*:false/.test(m)), `the cell menu edits and duplicates, but no Set NULL (${menu.join(", ")})`);
+await page.keyboard.press("Escape");
 
 // 5. Shut again, from ⌄ and from ⌘K.
 if (await page.$(`${ws} [data-json-toggle="meta"]`)) await toggle("meta");
@@ -263,5 +298,20 @@ await page.keyboard.press("Control+R");
 await page.waitForTimeout(500);
 check((await page.$$(`${ws} [data-moved]`)).length === 1 && !!(await page.$(`${cell(0, 2)}[data-moved]`)), "run again: only the key that changed is marked, still open");
 await shot("8-query-rerun");
+
+await page.click(`${ws} textarea[data-testid="sql-editor"]`);
+await page.keyboard.press("Control+A");
+await page.keyboard.type("SELECT * FROM orders JOIN refunds USING (id);");
+await page.keyboard.press("Escape");
+await page.keyboard.press("Control+Enter");
+await page.waitForFunction((w) => document.querySelector(w).dataset.rowCount === "3", wrap);
+for (const _ of [0, 1]) await page.click(`${ws} [data-json-toggle="meta"][aria-expanded="false"]`);
+await settle();
+check((await headers()).join() === "id,meta.n,meta.n,meta.none" && !(await page.$(`${ws} [data-json-toggle="none"]`)), `two columns of one name open apart, an empty object doesn't (${await headers()})`);
+await page.click(`${ws} [data-header="meta.n"] >> nth=1`);
+await settle();
+const sorts = await page.$$eval(`${ws} [data-header="meta.n"]`, (els) => els.map((e) => e.dataset.sort ?? "-"));
+check((await Promise.all([0, 1, 2].map((r) => text(r, 2)))).join() === "10,20,30" && sorts.join() === "-,asc", `and sort apart (${sorts})`);
+await shot("9-same-name");
 
 await browser.close();

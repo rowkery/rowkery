@@ -66,8 +66,8 @@ export interface GridEditing {
   searchKey?: (col: number, query: string) => Promise<KeyChoice[]>;
   /** A new row ⌘I just added: its first column's editor opens. */
   focusInsert?: number;
-  /** The loaded rows under the selection (⌘D duplicates them, ⌫ marks them). */
-  onSelection?: (rows: number[], col: number) => void;
+  /** The loaded rows under the selection (⌘D duplicates them, ⌫ marks them). `part`: the cell shows one key of the column's json. */
+  onSelection?: (rows: number[], col: number, part?: boolean) => void;
 }
 
 export type GridFilterOp = "=" | "IS DISTINCT FROM" | "IS NULL" | "IS NOT NULL" | "BETWEEN";

@@ -15,6 +15,8 @@ const JSON_TYPE = /^jsonb?$/i;
 const CACHE_ROWS = 4000;
 /** Rows read to tell whether a json column holds objects. */
 const PROBE_ROWS = 50;
+/** An object with a key in it: what can open. */
+const OBJECT = /^\s*\{\s*"/;
 
 /** Where one opened object's keys are, and which show. */
 export interface JsonGroup {
@@ -49,6 +51,8 @@ export interface ViewCell {
 export const isKeyCell = (c: ViewCell | undefined): boolean => !!c && (c.path.length > 0 || !!c.rest);
 
 const groupId = (src: number, path: readonly string[]) => JSON.stringify([src, ...path]);
+/** Names a shown column for good: two may share a name, and its place moves as keys join. */
+export const cellId = (c: ViewCell) => groupId(c.src, c.path) + (c.rest ? " rest" : "");
 /** Whether `id` is `of`, or an object inside it. */
 export const isInside = (id: string, of: string) => id === of || id.startsWith(`${of.slice(0, -1)},`);
 
@@ -161,8 +165,20 @@ const parentPath = (cell: ViewCell) => (cell.rest ? cell.path : cell.path.slice(
 
 /** What `cell` shows of a whole json value that isn't in the rows (a staged edit, a new row, an old value). */
 export function keyText(whole: string | null, cell: ViewCell): string | undefined {
-  const doc = whole === null ? undefined : docAt(whole, parentPath(cell));
-  return readCell(doc === undefined ? null : jsonMembers(doc), doc, cell);
+  return keyReader(whole)(cell);
+}
+
+/** `keyText` for many cells of one value: each object in it is cut up once. */
+export function keyReader(whole: string | null): (cell: ViewCell) => string | undefined {
+  const docs = new Map<string | undefined, { doc: string | undefined; members: Map<string, string> | null }>();
+  return (cell) => {
+    let at = docs.get(cell.within);
+    if (!at) {
+      const doc = whole === null ? undefined : docAt(whole, parentPath(cell));
+      docs.set(cell.within, (at = { doc, members: doc === undefined ? null : jsonMembers(doc) }));
+    }
+    return readCell(at.members, at.doc, cell);
+  };
 }
 
 /** Counts the keys of one json column's objects, a slice of rows at a time. */
@@ -182,28 +198,37 @@ export class KeyScan {
   read(rows: ResultRows, deadline: number): boolean {
     while (this.upto < rows.length) {
       const r = this.upto++;
-      const doc = rows.isNull(r, this.src) ? undefined : docAt(rows.text(r, this.src), this.path);
-      if (doc !== undefined && doc !== "null") {
-        const members = jsonMembers(doc);
-        if (!members) this.others = true;
-        else
-          for (const [key, raw] of members) {
-            let at = this.seen.get(key);
-            if (!at) this.seen.set(key, (at = { n: 0, kinds: new Set(), objects: false, chars: 0 }));
-            if (at.n++ < PROBE_ROWS) at.chars = Math.max(at.chars, raw[0] === '"' ? raw.length - 2 : raw.length);
-            const kind = kindOf(raw);
-            if (kind) at.kinds.add(kind);
-            if (raw[0] === "{") at.objects = true;
-          }
-      }
+      if (!rows.isNull(r, this.src)) this.add(rows.text(r, this.src));
       if (performance.now() >= deadline) break;
     }
     return this.upto >= rows.length;
   }
 
-  /** The keys to show: the ones that show already stay where they are, new ones join at the end while there's room. */
-  group(id: string, before: readonly string[], done: boolean): JsonGroup {
-    const keys = before.filter((k) => !done || this.seen.has(k));
+  /** Counts one value of the column: a row's, or one an edit staged. */
+  add(whole: string) {
+    const doc = docAt(whole, this.path);
+    if (doc === undefined || doc === "null") return;
+    const members = jsonMembers(doc);
+    if (!members) this.others = true;
+    else
+      for (const [key, raw] of members) {
+        let at = this.seen.get(key);
+        if (!at) this.seen.set(key, (at = { n: 0, kinds: new Set(), objects: false, chars: 0 }));
+        if (at.n++ < PROBE_ROWS) at.chars = Math.max(at.chars, raw[0] === '"' ? raw.length - 2 : raw.length);
+        const kind = kindOf(raw);
+        if (kind) at.kinds.add(kind);
+        if (OBJECT.test(raw)) at.objects = true;
+      }
+  }
+
+  /**
+   * The keys to show: the ones that show already (`before`) stay where they
+   * are, new ones join at the end while there's room. One the rows don't have
+   * goes only once all of them are in (`done`): a run again may bring it later.
+   */
+  group(id: string, before: JsonGroup | null, done: boolean): JsonGroup {
+    const old = new Map(before?.keys.map((k) => [k.key, k]));
+    const keys = [...old.keys()].filter((k) => !done || this.seen.has(k));
     const fresh = [...this.seen.keys()].filter((k) => !keys.includes(k));
     if (!keys.length && fresh.length > JSON_KEYS_MAX) {
       const common = new Set([...fresh].sort((a, b) => this.seen.get(b)!.n - this.seen.get(a)!.n).slice(0, JSON_KEYS_MAX));
@@ -216,10 +241,11 @@ export class KeyScan {
       id,
       keys: keys.map((key) => {
         const at = this.seen.get(key);
-        return { key, type: at?.kinds.size === 1 ? [...at.kinds][0]! : "text", opens: !!at?.objects, chars: at?.chars ?? 0 };
+        if (!at) return old.get(key)!;
+        return { key, type: at.kinds.size === 1 ? [...at.kinds][0]! : "text", opens: at.objects, chars: at.chars };
       }),
-      left,
-      others: this.others,
+      left: done ? left : Math.max(left, before?.left ?? 0),
+      others: this.others || (!done && !!before?.others),
     };
   }
 }
@@ -229,7 +255,7 @@ export function openableColumns(columns: readonly Column[], rows: ResultRows): b
   const n = Math.min(rows.length, PROBE_ROWS);
   return columns.map((c, ci) => {
     if (!JSON_TYPE.test(c.type_name)) return false;
-    for (let r = 0; r < n; r++) if (!rows.isNull(r, ci) && /^\s*\{\s*"/.test(rows.text(r, ci))) return true;
+    for (let r = 0; r < n; r++) if (!rows.isNull(r, ci) && OBJECT.test(rows.text(r, ci))) return true;
     return false;
   });
 }

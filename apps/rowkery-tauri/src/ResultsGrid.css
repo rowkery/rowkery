@@ -254,7 +254,12 @@
   background: var(--fill);
 }
 
-.rg-header-cell.rg-json-key:hover {
+/* Keys of an object inside the opened one: a step darker, so its neighbours don't read as its keys. */
+.rg-header-cell.rg-json-key.rg-json-inner {
+  background: var(--fill-h);
+}
+
+.rg-header .rg-header-cell.rg-json-key:hover {
   background: var(--fill-h);
 }
 
