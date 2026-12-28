@@ -595,6 +595,19 @@ impl<S: PoolSession> SessionPool<S> {
         }
     }
 
+    /// Whether `places` can be had under `connection_id`'s cap, by closing
+    /// idle sessions if need be. Nothing is closed or taken.
+    pub fn has_room(&mut self, connection_id: &str, places: usize) -> bool {
+        let cap = self.cap(connection_id);
+        let idle = self.parked.values().filter(|p| {
+            p.session.connection_id() == connection_id
+                && p.session.holds()
+                && (p.session.is_closed() || !at_risk(&p.session))
+        });
+        let idle = idle.count() + self.prefetchers_under(&cap).len();
+        cap.available_permits() + idle >= places
+    }
+
     /// Takes out a parked session of `connection_id` that can be closed to
     /// free its place: a dead one first, then the least recently used with
     /// no cursor, then one with a cursor of ours or a tab's `USE` / `SET`

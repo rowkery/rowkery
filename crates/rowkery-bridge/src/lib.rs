@@ -4408,26 +4408,23 @@ fn dispatch_command(state: &mut CoreState, command: Command) {
             window_id,
             limit,
             respond_to,
-        } => {
-            // One per window: the one before goes, and its connections.
-            state.recordings.remove(&window_id);
-            match postgres_target(state, &window_id, RECORD_SQLITE) {
-                Ok(target) => {
-                    state.next_recording_id += 1;
-                    let started = recording::Recording::start(
-                        state.next_recording_id,
-                        &state.runtime,
-                        target,
-                        limit,
-                        respond_to,
-                    );
-                    state.recordings.insert(window_id, started);
-                }
-                Err(message) => {
-                    let _ = respond_to.send(Err(message));
-                }
+        } => match postgres_target(state, &window_id, RECORD_SQLITE) {
+            Ok(target) => {
+                state.next_recording_id += 1;
+                let started = recording::Recording::start(
+                    state.next_recording_id,
+                    &state.runtime,
+                    target,
+                    limit,
+                    state.recordings.remove(&window_id),
+                    respond_to,
+                );
+                state.recordings.insert(window_id, started);
             }
-        }
+            Err(message) => {
+                let _ = respond_to.send(Err(message));
+            }
+        },
         Command::StopRecording { window_id } => {
             if let Some(recording) = state.recordings.get(&window_id) {
                 recording.stop();
@@ -5306,7 +5303,7 @@ impl CoreBridge {
 
     /// Records what other programs write to the window's database, until
     /// [`Self::stop_recording`] or [`RECORDING_LIMIT`]. Returns once writes
-    /// are being recorded; a recording the window had is dropped.
+    /// are being recorded; the window's last recording then goes.
     pub fn start_recording(&self, window_id: &str) -> Result<(), String> {
         self.start_recording_for(window_id, RECORDING_LIMIT)
     }

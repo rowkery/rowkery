@@ -85,14 +85,17 @@ pub struct RecordingState {
 }
 
 struct Progress {
+    /// Writes are being recorded (or were): until then there is nothing to
+    /// show, and a start that fails never gets here.
+    begun: bool,
     phase: RecordingPhase,
     ended: Option<RecordingEnd>,
     started: Instant,
     elapsed: Option<Duration>,
     revision: u64,
     report: RecordingReport,
-    /// Stops what the reading session runs when the recording is dropped.
-    cancel: Option<(CancelToken, CancelVia)>,
+    /// Stop what the two sessions run when the recording is dropped.
+    cancel: Vec<(CancelToken, CancelVia)>,
 }
 
 /// A window's recording, from the first moment of starting it. Dropping it
@@ -104,26 +107,36 @@ pub(crate) struct Recording {
     stop: Arc<Notify>,
     task: AbortHandle,
     runtime: Handle,
+    /// The window's last recording, shown until this one has begun, so a
+    /// start that fails loses nothing.
+    before: Option<Box<Recording>>,
 }
 
 impl Recording {
     /// Starts recording; `respond_to` hears once writes are being recorded,
-    /// or why they can't be.
+    /// or why they can't be. `before` is the window's last one: still
+    /// running, it ends here.
     pub fn start(
         id: u64,
         runtime: &Handle,
         target: Target,
         limit: Duration,
+        before: Option<Recording>,
         respond_to: oneshot::Sender<Result<(), String>>,
     ) -> Self {
+        let mut before = before.filter(Recording::is_done).map(Box::new);
+        if let Some(before) = &mut before {
+            before.before = None;
+        }
         let progress = Arc::new(Mutex::new(Progress {
+            begun: false,
             phase: RecordingPhase::Recording,
             ended: None,
             started: Instant::now(),
             elapsed: None,
             revision: 0,
             report: RecordingReport::default(),
-            cancel: None,
+            cancel: Vec::new(),
         }));
         let stop = Arc::new(Notify::new());
         let task = runtime.spawn({
@@ -132,13 +145,16 @@ impl Recording {
                 match open(target).await {
                     Ok((hold, reader, recorder)) => {
                         update(&progress, |p| {
+                            p.begun = true;
                             p.started = Instant::now();
-                            p.cancel =
-                                Some((reader.cancel_token.clone(), reader.cancel_via.clone()));
+                            let cancel = |s: &PostgresSession| {
+                                (s.cancel_token.clone(), s.cancel_via.clone())
+                            };
+                            p.cancel = vec![cancel(&hold), cancel(&reader)];
                         });
                         let _ = respond_to.send(Ok(()));
                         run(&progress, &stop, limit, hold, reader, recorder).await;
-                        update(&progress, |p| p.cancel = None);
+                        update(&progress, |p| p.cancel.clear());
                     }
                     Err(e) => {
                         let _ = respond_to.send(Err(e.into_message()));
@@ -153,6 +169,7 @@ impl Recording {
             stop,
             task: task.abort_handle(),
             runtime: runtime.clone(),
+            before,
         }
     }
 
@@ -161,9 +178,17 @@ impl Recording {
         self.stop.notify_one();
     }
 
+    fn is_done(&self) -> bool {
+        let progress = self.progress.lock();
+        progress.is_ok_and(|p| p.begun && p.phase == RecordingPhase::Done)
+    }
+
     /// How it's going, with the report unless `seen` is its revision.
     pub fn state(&self, seen: Option<u64>) -> Option<RecordingState> {
         let p = self.progress.lock().ok()?;
+        if !p.begun {
+            return self.before.as_ref()?.state(seen);
+        }
         let elapsed = p.elapsed.unwrap_or_else(|| p.started.elapsed());
         Some(RecordingState {
             id: self.id,
@@ -180,8 +205,10 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         self.task.abort();
-        let cancel = self.progress.lock().ok().and_then(|mut p| p.cancel.take());
-        if let Some((token, via)) = cancel {
+        let Ok(mut progress) = self.progress.lock() else {
+            return;
+        };
+        for (token, via) in progress.cancel.drain(..) {
             self.runtime.spawn(async move {
                 let _ = cancel_with_token(token, via).await;
             });
@@ -207,6 +234,18 @@ fn found(progress: &Mutex<Progress>, recorder: &Recorder) {
 
 /// The session holding the snapshot, the one that reads, and the recorder.
 async fn open(target: Target) -> Result<(PostgresSession, PostgresSession, Recorder), DriverError> {
+    let refused = || {
+        DriverError::Message(format!(
+            "All {} connections Rowkery keeps to this server are busy. Finish or close a tab, then record again.",
+            pool::MAX_SESSIONS
+        ))
+    };
+    // Checked first: making room may close an idle tab's session, which is
+    // worth it only for a recording that then starts.
+    let room = target.pool.lock();
+    if !room.is_ok_and(|mut p| p.has_room(&target.connection_id, 2)) {
+        return Err(refused());
+    }
     let lease = async || {
         pool::lease(
             &target.pool,
@@ -222,10 +261,7 @@ async fn open(target: Target) -> Result<(PostgresSession, PostgresSession, Recor
     let (hold, reader) = (lease().await?, lease().await?);
     // Past the cap a session is for one short use, not for minutes.
     if !hold.holds() || !reader.holds() {
-        return Err(DriverError::Message(format!(
-            "All {} connections Rowkery keeps to this server are busy. Finish or close a tab, then record again.",
-            pool::MAX_SESSIONS
-        )));
+        return Err(refused());
     }
     let recorder = Recorder::start(&hold, &reader).await?;
     Ok((hold, reader, recorder))
@@ -258,11 +294,7 @@ async fn run(
         p.ended = Some(end);
         p.elapsed = Some(p.started.elapsed());
     });
-    let read = async {
-        recorder.tick(&reader).await?;
-        recorder.finish(&reader).await
-    };
-    if let Err(e) = within(STOP_LIMIT, read).await {
+    if let Err(e) = within(STOP_LIMIT, recorder.finish(&hold, &reader)).await {
         found(progress, &recorder);
         return lost(progress, e);
     }
@@ -270,7 +302,7 @@ async fn run(
     update(progress, |p| p.phase = RecordingPhase::Checking);
     // The last write may still be on its way to the counters.
     sleep(COUNTERS_LAG.saturating_sub(recorder.quiet_for())).await;
-    match within(STOP_LIMIT, recorder.finish_late(&reader)).await {
+    match within(STOP_LIMIT, recorder.finish_late(&hold, &reader)).await {
         Ok(()) => {
             found(progress, &recorder);
             update(progress, |p| p.phase = RecordingPhase::Done);
@@ -325,7 +357,11 @@ async fn watch(
         let due = moved || recorder.quiet_for() < COUNTERS_LAG + LOOK_EVERY;
         if due && Instant::now() >= look_at {
             let from = Instant::now();
-            within(LOOK_LIMIT, recorder.look(reader)).await?;
+            // Stop doesn't wait for a look: the read that follows has it all.
+            tokio::select! {
+                () = stop.notified() => return Ok(RecordingEnd::Stopped),
+                looked = within(LOOK_LIMIT, recorder.look(reader)) => looked?,
+            }
             found(progress, recorder);
             look_at = Instant::now() + LOOK_EVERY.max(from.elapsed() * LOOK_SHARE);
             moved = false;

@@ -187,6 +187,26 @@ fn a_recording_ends_with_its_time_its_window_or_the_next_one() {
     assert!(again.id > timed.id);
     assert_eq!((again.phase, rows(&again)), (RecordingPhase::Recording, 0));
 
+    // One that can't start (its database is gone) leaves the last one's rows.
+    write(bridge, "INSERT INTO t VALUES (4, 'four')");
+    bridge.stop_recording("w");
+    wait_for(bridge, |s| s.phase == RecordingPhase::Done && rows(s) == 1);
+    let rename = |from: &str, to: &str| {
+        let ended = format!(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{from}'"
+        );
+        window_query(bridge, "admin", 1, &ended);
+        let sql = format!("ALTER DATABASE {from} RENAME TO {to}");
+        assert_eq!(window_query(bridge, "admin", 1, &sql).1, None);
+    };
+    let away = format!("{database}_away");
+    rename(database, &away);
+    bridge.start_recording("w").expect_err("no database");
+    let kept = bridge.recording("w", None).expect("the last one");
+    assert_eq!((kept.id, rows(&kept)), (again.id, 1));
+    rename(&away, database);
+
+    bridge.start_recording("w").expect("start");
     bridge.open_window("w", "pg-rec", None).expect("re-point");
     assert_eq!(bridge.recording("w", None), None);
     let_go(bridge, database);
@@ -236,11 +256,19 @@ fn a_recording_needs_two_places_and_a_postgres_window() {
         };
         let (respond_to, started) = oneshot::channel();
         let limit = Duration::from_secs(60);
-        let recording =
-            crate::recording::Recording::start(1, runtime.handle(), target, limit, respond_to);
+        let recording = crate::recording::Recording::start(
+            1,
+            runtime.handle(),
+            target,
+            limit,
+            None,
+            respond_to,
+        );
         (recording, started.blocking_recv().expect("an answer"))
     };
-    let refused = start().1.expect_err("no place");
+    let (recording, refused) = start();
+    let refused = refused.expect_err("no place");
+    assert_eq!(recording.state(None), None);
     assert!(refused.contains("connections"), "{refused}");
     drop(taken);
     assert_eq!(start().1, Ok(()));
