@@ -60,7 +60,8 @@ export interface GridEditing {
   removeInsert: (id: number) => void;
   duplicate: (rows: number[]) => void;
   toggleDelete: (rows: number[]) => void;
-  paste: (row: number, col: number, block: (string | null)[][]) => void;
+  /** `rowOf`: where a shown row is in the result, when the grid shows them in another order. */
+  paste: (row: number, col: number, block: (string | null)[][], rowOf?: (row: number) => number) => void;
   /** The foreign key picker's search of the referenced table. */
   searchKey?: (col: number, query: string) => Promise<KeyChoice[]>;
   /** A new row ⌘I just added: its first column's editor opens. */

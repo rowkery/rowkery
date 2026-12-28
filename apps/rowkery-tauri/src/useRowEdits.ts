@@ -233,7 +233,7 @@ export function useRowEdits(o: Options) {
 
   /** A pasted block, cell by cell from the ring; what falls outside, or doesn't parse, is left. */
   const paste = useCallback(
-    (row: number, col: number, block: (string | null)[][]) => {
+    (row: number, col: number, block: (string | null)[][], rowOf = (r: number) => r) => {
       let total = 0;
       let staged = 0;
       update((b) => {
@@ -241,7 +241,7 @@ export function useRowEdits(o: Options) {
         block.forEach((line, i) =>
           line.forEach((text, j) => {
             total++;
-            const r = row + i;
+            const r = rowOf(row + i);
             const c = col + j;
             const ed = editors[c];
             const key = r < rows.length ? keyOf(r) : null;

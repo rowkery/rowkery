@@ -2,6 +2,7 @@ import type { Column } from "./types";
 import type { ResultRows } from "./resultStore";
 import type { KeyColumns } from "./gridTypes";
 import { ID_MAX_CHARS, isIdText, mayHoldIds } from "./cellTone";
+import { isKeyCell, type ViewCell } from "./jsonColumns";
 import { HIDDEN_TEXT } from "./presenting";
 
 /** Paper rows (2026-10-10): 30 px, ruled. */
@@ -14,11 +15,13 @@ export const WIDTH_SAMPLE_ROWS = 50;
 /** Approximate advance of the 12.5px monospace cell font. */
 const MONO_CHAR_PX = 7.6;
 const CELL_PADDING_PX = 20;
-/** Approximate advances of the header's 12px name and 10.5px monospace type. */
+/** Approximate advances of the header's 12.5px name and 10.5px monospace type. */
 const HEADER_CHAR_PX = 7;
 const TYPE_CHAR_PX = 6.4;
 /** Room for a key icon beside a header name. */
 const KEY_ICON_PX = 16;
+/** The chevron that opens a json column, and the gap before it. */
+const JSON_TOGGLE_PX = 18;
 /** Columns rendered past each side of the sheet (column virtualization). */
 const COL_OVERSCAN = 2;
 /**
@@ -54,7 +57,7 @@ const measureText = (() => {
         const root = getComputedStyle(document.documentElement);
         const mono = root.getPropertyValue("--mono").trim() || "monospace";
         const sans = root.getPropertyValue("--sans").trim() || "sans-serif";
-        fonts = { cell: `12.5px ${mono}`, name: `500 12px ${sans}`, type: `10.5px ${mono}` };
+        fonts = { cell: `12.5px ${mono}`, name: `600 12.5px ${sans}`, type: `10.5px ${mono}` };
       } catch {
         ctx = null;
       }
@@ -100,6 +103,8 @@ export function initialWidths(
   keys?: KeyColumns | null,
   /** Columns Presenting hides: sized to their dots, since a width tells how long the values are. */
   hidden?: ReadonlySet<string> | null,
+  /** Per column, how an opened json column names it in the header. */
+  cells?: readonly ViewCell[],
 ): number[] {
   const sample = Math.min(rows.length, WIDTH_SAMPLE_ROWS);
   const charPx = cellChar();
@@ -107,7 +112,7 @@ export function initialWidths(
     const w = saved?.[c.name];
     if (w && w >= COL_MIN_WIDTH) return w;
     const dots = !!hidden?.has(c.name);
-    let text = dots ? cellTextWidth(HIDDEN_TEXT) : 0;
+    let text = dots ? cellTextWidth(HIDDEN_TEXT) : Math.min(cells?.[ci]?.chars ?? 0, WIDTH_MEASURED_CHARS) * charPx;
     // A column of long IDs is as wide as they are.
     let ids = false;
     let words = false;
@@ -123,9 +128,14 @@ export function initialWidths(
       if (width > text) text = width;
     }
     const icon = keys && (keys.pk.has(c.name) || keys.fk.has(c.name)) ? KEY_ICON_PX : 0;
-    // The header reads name then type on one line, above the profile.
+    // The header reads name then type on one line, above the profile; an opened json column's key under the object's name.
+    const cell = cells?.[ci];
+    const toggle = cell?.opens ? JSON_TOGGLE_PX : 0;
+    const name = (text: string) => measureText(text, "name") ?? text.length * HEADER_CHAR_PX;
     const header =
-      (measureText(c.name, "name") ?? c.name.length * HEADER_CHAR_PX) + 5 + (measureText(c.type_name, "type") ?? c.type_name.length * TYPE_CHAR_PX);
+      cell && isKeyCell(cell)
+        ? Math.max(cell.heads.reduce((w, h) => w + name(h.label) + JSON_TOGGLE_PX, 0), name(cell.label) + toggle)
+        : name(c.name) + 5 + (measureText(c.type_name, "type") ?? c.type_name.length * TYPE_CHAR_PX) + toggle;
     // +1: subpixel advances round up in layout, and 1px short is an ellipsis.
     const fit = Math.ceil(Math.max(text, header) + CELL_PADDING_PX + icon + 1);
     return Math.min(ids && !words && mayHoldIds(c.type_name) ? Infinity : COL_MAX_AUTO_WIDTH, Math.max(COL_MIN_WIDTH, fit));

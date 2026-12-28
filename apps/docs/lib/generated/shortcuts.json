@@ -933,6 +933,10 @@
       "keys": ""
     },
     {
+      "title": "Open or close JSON as columns",
+      "keys": ""
+    },
+    {
       "title": "Insert row",
       "keys": "⌘I"
     },

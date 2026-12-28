@@ -87,6 +87,8 @@ export interface CommandState {
   cellFollowable?: boolean;
   /** The shown rows carry marks of what moved since the last run. */
   changesMarked?: boolean;
+  /** The result has a json column. */
+  jsonColumns?: boolean;
   /** ⌘K Hide tips was used (Tips.ts). */
   tipsHidden?: boolean;
   /** The appearance setting (theme.ts): Auto follows the system. */
@@ -310,6 +312,12 @@ const zoneCommands = (): Command[] => [
     title: "Next change since the last run",
     synonyms: ["diff", "moved", "new rows", "rerun"],
     canRun: (s) => !!s.changesMarked && s.resultsView === "data",
+  },
+  {
+    id: "json-columns",
+    title: "Open or close JSON as columns",
+    synonyms: ["jsonb", "keys", "expand", "flatten", "document"],
+    canRun: (s) => !!s.jsonColumns && s.resultsView === "data",
   },
   {
     id: "edit-cell",

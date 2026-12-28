@@ -193,6 +193,20 @@ A column starts as wide as its first rows need, up to 360 pixels. A column of lo
 
 Query results do the same. Copying always takes the whole value. Nothing is compared in a sensitive column while [Presenting](/sensitive-columns-and-presenting/) is on.
 
+### JSON as columns
+
+Click **›** beside a `json` or `jsonb` column's name to open its keys as columns, in the column's place. Click **⌄** beside its name to close them. You can also press <kbd>⌘K</kbd> and pick **Open or close JSON as columns**. A key that holds an object has its own **›**.
+
+- The keys come from the rows loaded so far. When more rows have a new key, it joins at the end.
+- An empty cell means the row's JSON doesn't have that key. **NULL** means the key is there and its value is `null`.
+- At most 24 keys show, the most common ones. A last column says how many are left out, such as **+378 keys**, and holds them as JSON. It's called **other** when it only holds values that aren't objects, such as an array.
+- Clicking a key's header sorts the rows already loaded, shown by a hollow arrow. The database isn't asked, so rows you haven't loaded aren't part of it. While it's sorted, scrolling doesn't load more rows, and **Load more** still does.
+- <kbd>↵</kbd> on a key edits the whole JSON value, and only the keys you changed are marked. Set NULL and pasting don't work on a key.
+- Copy takes what the cell shows. [Quick Look](/quick-look/) and export have the JSON as it is.
+- You can't filter by a key from the grid.
+
+Query results open the same way. Each tab remembers which columns are open until you quit. A sensitive column can't be opened while [Presenting](/sensitive-columns-and-presenting/) is on.
+
 ## Paging
 
 A table tab loads 1,000 rows at a time. Scroll near the end and the next page loads on its own, or click **Load more**. Choose **5000 rows** or **All rows** from the LIMIT on the query line to change the page size.

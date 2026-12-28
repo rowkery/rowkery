@@ -104,6 +104,8 @@ export function headerMenu(o: {
   structure: boolean;
   /** The column is sensitive (Unmark) or not (Mark as sensitive); undefined: no row. */
   marked?: boolean;
+  /** A json column: open its keys as columns, or close them. */
+  json?: MenuRow[];
   /** macOS glyphs (⇧-click); the platform's by default. */
   mac?: boolean;
 }): MenuRow[] {
@@ -114,7 +116,7 @@ export function headerMenu(o: {
     if (o.sort?.length && !o.sort.some((k) => k.column === o.column))
       rows.push({ id: "secondary", label: "Secondary sort", hint: (o.mac ?? isMacPlatform()) ? "⇧-click" : "Shift-click" });
   }
-  const more: MenuRow[] = [];
+  const more: MenuRow[] = [...(o.json ?? [])];
   if (o.filterable) more.push({ id: "filter", label: "Filter by this column", command: "filter-rows" });
   if (o.hideable) more.push({ id: "hide", label: "Hide column" });
   more.push({ id: "copy-name", label: "Copy column name" });
