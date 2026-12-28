@@ -16,7 +16,7 @@ export interface RerunMarks {
   changed: ReadonlyMap<number, ReadonlyMap<number, string | null>>;
   /** Rows of the last result that aren't in this one. */
   gone: number;
-  /** Rows at a cut end came or went, and nobody can say why: "No changes" would be a guess. */
+  /** Rows at a cut end came or went and nobody can say why, or a long binary value can't be told apart: "No changes" would be a guess. */
   unsure: boolean;
 }
 
@@ -35,11 +35,9 @@ export interface RunRows {
 
 /** Two results holding more cells than this between them aren't compared: the last one's memory goes at once, as before. */
 export const RERUN_MAX_CELLS = 1_000_000;
-/** Up to this many are compared before the new rows paint, more in slices after. */
-const SYNC_CELLS = 100_000;
-/** One slice: well inside a frame (as Find's). */
+/** One slice: well inside a frame (as Find's). The first runs before the new rows paint. */
 const SLICE_MS = 8;
-const SLICE_ROWS = 64;
+const SLICE_ROWS = 16;
 
 /** The ends a query's own LIMIT / OFFSET / FETCH cuts its result at. */
 export function sqlCut(sql: string, rowCount: number): Cut {
@@ -58,23 +56,30 @@ function* compare(before: RunRows, after: RunRows, key: readonly string[]): Gene
   if (!same || !key.length || keyCols.includes(-1)) return null;
   const old = before.rows;
   const now = after.rows;
-  const keyOf = (rows: ResultRows, r: number) =>
-    keyCols.length === 1 ? rows.text(r, keyCols[0]!) : JSON.stringify(keyCols.map((c) => rows.text(r, c)));
+  // Null when a part is binary and too long to be here whole.
+  const keyOf = (rows: ResultRows, r: number) => {
+    const parts = keyCols.map((c) => {
+      const binary = rows.binaryKey(r, c);
+      return binary === undefined ? rows.text(r, c) : binary;
+    });
+    return parts.includes(null) ? null : parts.length === 1 ? parts[0]! : JSON.stringify(parts);
+  };
 
   const at = new Map<string, number>();
   for (let r = 0; r < old.length; r++) {
     if (r % SLICE_ROWS === 0) yield;
-    at.set(keyOf(old, r), r);
+    const k = keyOf(old, r);
+    if (k === null) return null;
+    at.set(k, r);
   }
   // The key isn't one here (a UNION, an alias over it): nothing to match on.
   if (at.size !== old.length) return null;
 
-  // Bytes cells print only their length: their first bytes are compared too.
-  const bytes = after.columns.map((c) => /^(bytea|(tiny|medium|long)?blob|(var)?binary)/i.test(c.type_name));
   const changed = new Map<number, Map<number, string | null>>();
   const absent: number[] = [];
   const seen = new Set<string>();
   const kept = new Uint8Array(old.length);
+  let blind = false;
   // The first and last rows that both results hold, in each one's order.
   let first = -1;
   let last = -1;
@@ -83,7 +88,7 @@ function* compare(before: RunRows, after: RunRows, key: readonly string[]): Gene
   for (let r = 0; r < now.length; r++) {
     if (r % SLICE_ROWS === 0) yield;
     const k = keyOf(now, r);
-    if (seen.has(k)) return null;
+    if (k === null || seen.has(k)) return null;
     seen.add(k);
     const o = at.get(k);
     if (o === undefined) {
@@ -97,17 +102,11 @@ function* compare(before: RunRows, after: RunRows, key: readonly string[]): Gene
     oldLast = Math.max(oldLast, o);
     let cells: Map<number, string | null> | undefined;
     for (let c = 0; c < names.length; c++) {
-      const wasNull = old.isNull(o, c);
-      if (wasNull && now.isNull(r, c)) continue;
-      const was = wasNull ? null : old.text(o, c);
-      if (
-        wasNull === now.isNull(r, c) &&
-        was === now.text(r, c) &&
-        (!bytes[c] || JSON.stringify(old.get(o, c)) === JSON.stringify(now.get(r, c)))
-      )
-        continue;
+      const same = old.sameCell(o, c, now, r);
+      if (same === undefined) blind = true;
+      if (same !== false) continue;
       if (!cells) changed.set(r, (cells = new Map()));
-      cells.set(c, was);
+      cells.set(c, old.isNull(o, c) ? null : old.text(o, c));
     }
   }
 
@@ -124,7 +123,7 @@ function* compare(before: RunRows, after: RunRows, key: readonly string[]): Gene
     left++;
     if (none ? !after.cut.head && !after.cut.tail : inside(o, after.cut, oldFirst, oldLast)) gone++;
   }
-  return { rows: now, added, changed, gone, unsure: added.size < absent.length || gone < left };
+  return { rows: now, added, changed, gone, unsure: blind || added.size < absent.length || gone < left };
 }
 
 /** Whether `before` and `after` are small enough to compare. */
@@ -133,27 +132,32 @@ export const comparable = (before: RunRows, after: RunRows) =>
 
 /**
  * What moved from `before` to `after`, or null when their rows can't be
- * matched. A small pair answers at once, so marks paint with the rows; a
- * bigger one as a promise, worked out in slices between frames.
+ * matched. A pair done within one slice answers at once, so marks paint with
+ * the rows; any other as a promise, worked out in slices between frames.
  */
-export function rerunMarks(before: RunRows, after: RunRows, key: readonly string[]): RerunMarks | null | Promise<RerunMarks | null> {
+export function rerunMarks(
+  before: RunRows,
+  after: RunRows,
+  key: readonly string[],
+  sliceMs = SLICE_MS,
+): RerunMarks | null | Promise<RerunMarks | null> {
   const work = compare(before, after, key);
-  if ((before.rows.length + after.rows.length) * after.columns.length <= SYNC_CELLS) {
+  const slice = () => {
+    const end = performance.now() + sliceMs;
     for (;;) {
       const step = work.next();
-      if (step.done) return step.value;
+      if (step.done || performance.now() >= end) return step;
     }
-  }
+  };
+  const first = slice();
+  if (first.done) return first.value;
   return new Promise((resolve) => {
-    const slice = () => {
-      const end = performance.now() + SLICE_MS;
-      do {
-        const step = work.next();
-        if (step.done) return resolve(step.value);
-      } while (performance.now() < end);
-      setTimeout(slice, 0);
+    const more = () => {
+      const step = slice();
+      if (step.done) resolve(step.value);
+      else setTimeout(more, 0);
     };
-    slice();
+    setTimeout(more, 0);
   });
 }
 

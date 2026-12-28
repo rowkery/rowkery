@@ -150,6 +150,8 @@ export interface TabRun {
   plan?: { plan: QueryPlan; sql: string; elapsedMs: number } | null;
   /** The running query's rows are arriving; `result` holds them so far. */
   streaming: boolean;
+  /** `result` is what arrived of a run that hasn't finished, or never did: nothing to compare a later one with. */
+  partial?: boolean;
   /** What moved since the same SQL last ran (rerun.ts), until the next run. */
   moved: RerunMarks | null;
   /** That last result, kept only while pages still to load below can meet its rows. */

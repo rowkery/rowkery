@@ -18,7 +18,7 @@ const run = (rows: (string | number | null)[][], cut = WHOLE, columns = COLUMNS)
   columns,
   cut,
 });
-const marks = (before: RunRows, after: RunRows, key = ["id"]) => rerunMarks(before, after, key) as RerunMarks | null;
+const marks = (before: RunRows, after: RunRows, key = ["id"]) => rerunMarks(before, after, key, Infinity) as RerunMarks | null;
 const NONE = [false, false];
 const ids = (from: number, to: number) => Array.from({ length: Math.abs(to - from) + 1 }, (_, i) => [from + (to > from ? i : -i), "ok"]);
 
@@ -89,7 +89,28 @@ test("bytes of one length but another start have changed", () => {
   const cols = [COLUMNS[0], { name: "blob", type_name: "bytea" }];
   const blob = (b: number): RunRows => ({ rows: ResultRows.fromValues([[{ Int: 1 }, { Bytes: [b, 2] } as Value]]), columns: cols, cut: WHOLE });
   expect(marks(blob(1), blob(9))!.changed.size).toBe(1);
-  expect(marks(blob(1), blob(1))!.changed.size).toBe(0);
+  expect(rerunSummary(marks(blob(1), blob(1))!, NONE)).toBe("No changes");
+  // Cut to its first bytes on the way here: the rest may differ.
+  const long = (b: number): RunRows => ({ ...blob(b), rows: ResultRows.fromValues([[{ Int: 1 }, { Bytes: [b, 2], byteLength: 40 } as Value]]) });
+  expect(rerunSummary(marks(long(1), long(1))!, NONE)).toBe("");
+});
+
+test("a binary key is matched by its bytes, not its length", () => {
+  const cols = [{ name: "id", type_name: "binary" }, COLUMNS[1]];
+  const keyed = (ids: number[], byteLength = 2): RunRows => ({
+    rows: ResultRows.fromValues(ids.map((b) => [{ Bytes: [b, 2], byteLength } as Value, { Text: "a" }])),
+    columns: cols,
+    cut: WHOLE,
+  });
+  expect(rerunSummary(marks(keyed([1, 2]), keyed([2, 3]))!, NONE)).toBe("1 new · 1 gone");
+  expect(marks(keyed([1], 40), keyed([1], 40))).toBe(null);
+});
+
+test("rows with pages added below still start with the ones marked", () => {
+  const [a, b, c] = [1, 2, 3].map((id) => run([[id, "a"]]).rows);
+  const all = ResultRows.concat(ResultRows.concat(a!, b!), c!);
+  expect(all.startsWith(a!)).toBe(true);
+  expect(all.startsWith(b!)).toBe(false);
 });
 
 test("where a query's own LIMIT cuts it", () => {
@@ -126,7 +147,7 @@ test("stepping goes round the marks in the order shown", () => {
 
 test("a big pair is worked out in slices, to the same answer", async () => {
   const big = (s: string) => run(Array.from({ length: 30_000 }, (_, i) => [i, i % 1000 ? "ok" : s]));
-  const found = rerunMarks(big("a"), big("b"), ["id"]);
+  const found = rerunMarks(big("a"), big("b"), ["id"], 1);
   expect(found).toBeInstanceOf(Promise);
   expect((await found)!.changed.size).toBe(30);
 });

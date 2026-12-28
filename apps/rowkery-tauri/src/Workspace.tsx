@@ -187,7 +187,7 @@ import { nearestName, positionToOffset, quotedName, tokenAt } from "./queryError
 import { EMPTY_HISTORY, goHistory, historyLabel, pushHistory, type History as NavHistory } from "./history";
 import { moveItem, useTabReorder } from "./tabReorder";
 import { setThemeSetting, useTheme, type ThemeSetting } from "./theme";
-import { comparable, rerunMarks, rerunSummary, sqlCut, type Cut, type RunRows } from "./rerun";
+import { RERUN_MAX_CELLS, comparable, rerunMarks, rerunSummary, sqlCut, type Cut, type RunRows } from "./rerun";
 import { connectionLine, markedNames, presentingOn, setPresenting, usePresenting } from "./presenting";
 import { withMasked } from "./mcpAccess";
 import type {
@@ -2411,7 +2411,12 @@ export function Workspace({
     const keep = hasMore && (last.rows.length > now.rows.length || !last.cut.tail) ? last : null;
     const moved = rerunMarks(last, now, key);
     if (!(moved instanceof Promise)) return { moved, last: keep };
-    void moved.then((found) => patchRun(tabId, (prev) => (prev.result?.rows === now.rows ? { moved: found } : {})));
+    // Pages may have landed below meanwhile, and their own marks with them.
+    void moved.then((found) =>
+      patchRun(tabId, (prev) =>
+        prev.result?.rows.startsWith(now.rows) && !prev.moved?.rows.startsWith(now.rows) ? { moved: found } : {},
+      ),
+    );
     return { last: keep };
   };
 
@@ -2465,16 +2470,19 @@ export function Workspace({
         return runStatements(text, ranges, target && target.sql === text ? target.start : null, tabId);
     }
     // The same SQL again: its last rows, to mark what moved.
-    const shown = runsRef.current[tabId];
-    const again = tableRun ? tableRun.again && !paging?.append : !part && shown?.ranSql === text;
+    const again = tableRun ? tableRun.again && !paging?.append : !part && runsRef.current[tabId]?.ranSql === text;
     const cutOf = (rows: number, capped: boolean, more: boolean): Cut => {
       const cut = tableRun ? { head: false, tail: more } : sqlCut(text, rows);
       return { ...cut, tail: cut.tail || capped || atCap(rows) };
     };
-    const last: RunRows | null =
-      again && shown?.result && !shown.result.error && !shown.result.cancelled
-        ? { rows: shown.result.rows, columns: shown.result.columns, cut: cutOf(shown.result.rows.length, !!shown.result.capped, shown.hasMore) }
-        : null;
+    const lastRun = (): RunRows | null => {
+      const { result: was, partial, hasMore } = runsRef.current[tabId] ?? IDLE_RUN;
+      if (!again || !was || partial || was.error || was.cancelled) return null;
+      const { rows, columns } = was;
+      // Too big to compare: not kept while the new rows arrive.
+      return rows.length * columns.length > RERUN_MAX_CELLS ? null : { rows, columns, cut: cutOf(rows.length, !!was.capped, hasMore) };
+    };
+    const last = lastRun();
     const runStart = part ? part.at : target && target.sql === text ? target.start : null;
     patchRun(tabId, (prev) => ({
       error: null,
@@ -2515,7 +2523,7 @@ export function Workspace({
         : (partial: QueryResultDto) => {
               if (tableRun && !tableRun.current()) return;
               streamed = true;
-              patchRun(tabId, { result: partial, streaming: true });
+              patchRun(tabId, { result: partial, streaming: true, partial: true });
           };
       // Every connection, or the tab's own, is busy: the tab says it waits, rather than look stuck.
       const onWaiting = (waiting: WaitingFor | null) => {
@@ -2598,6 +2606,7 @@ export function Workspace({
         if (answered && !paging && !streamed) markReveal(res);
         const patch: Partial<TabRun> = {
           result: res,
+          partial: false,
           hasMore: capAt(
             !!paging && paging.page > 0 && answered && res.row_count >= paging.page,
             res.rows.length,
@@ -3501,7 +3510,7 @@ export function Workspace({
   /** What moved since the last run, while its rows are the ones shown (sorted here or not). */
   const shownRows = shownResult?.rows.source;
   const moved =
-    activeRun.moved && shownRows && (activeRun.moved.rows === shownRows || activeRun.moved.rows === shownRows.prefixOf)
+    activeRun.moved && shownRows?.startsWith(activeRun.moved.rows)
       ? activeRun.moved
       : null;
   const movedText = useMemo(
@@ -3511,14 +3520,15 @@ export function Workspace({
   /** Bumped to step the grid to the next change. */
   const [nextChangeAsk, setNextChangeAsk] = useState(0);
   const movedSteps = !!moved && !!movedText && (moved.added.size > 0 || moved.changed.size > 0);
+  const movedTitle = `Since the last run${moved?.gone ? " · gone: no longer in the result" : ""}`;
   const movedCount =
     movedText &&
     (movedSteps ? (
-      <button type="button" className="sql-line-link" data-moved-count title="Since the last run · click for the next one" onClick={() => runCommand("next-change")}>
+      <button type="button" className="sql-line-link" data-moved-count title={`${movedTitle} · click for the next one`} onClick={() => runCommand("next-change")}>
         {movedText}
       </button>
     ) : (
-      <span data-moved-count title="Since the last run">
+      <span data-moved-count title={movedTitle}>
         {movedText}
       </span>
     ));

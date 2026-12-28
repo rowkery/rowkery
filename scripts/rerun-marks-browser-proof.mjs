@@ -102,6 +102,21 @@ page.setDefaultTimeout(8000);
 page.on("pageerror", (e) => console.error("pageerror:", e.message));
 await page.addInitScript({ path: FRAMES_SHIM });
 await page.addInitScript(stubTauri);
+// With __DIE__ set, the next query sends five rows and then its connection drops.
+await page.addInitScript(() => {
+  const tauri = window.__TAURI_INTERNALS__;
+  const invoke = tauri.invoke;
+  tauri.invoke = async function (cmd, args, ...rest) {
+    if (cmd !== "run_query" || !window.__DIE__) return invoke.call(this, cmd, args, ...rest);
+    window.__DIE__ = false;
+    const whole = [];
+    await invoke.call(this, cmd, { ...args, onFrame: { onmessage: (f) => whole.push(f) } }, ...rest);
+    await new Promise((r) => setTimeout(r, 50));
+    for (const f of whole) if (f.t === "columns" || f.t === "rows") args.onFrame.onmessage(f.t === "rows" ? { ...f, last: false, rows: f.rows.slice(0, 5) } : f);
+    await new Promise((r) => setTimeout(r, 150));
+    throw "connection lost";
+  };
+});
 await page.goto(URL);
 const ws = '[data-testid="workspace"]:not([hidden])';
 const cell = (r, c) => `${ws} [data-row="${r}"] [data-col="${c}"]`;
@@ -159,6 +174,7 @@ await change((db) => {
 await reran(refresh);
 check((await summary()) === "4 changed · 2 new · 1 gone", `the count says what moved (${await summary()})`);
 check((await page.$$(`${ws} [data-row][data-new]`)).length === 2 && !!(await page.$(`${ws} [data-row="0"][data-new]`)), "the two new rows are marked, not the one that slid in or out at the LIMIT");
+check((await page.getAttribute(cell(2, 2), "aria-label")) === "done, was queued", "a screen reader hears both apart");
 check((await was(2, 2)) === "queued" && (await cellText(2, 2)) === "donequeued", "a changed text shows the old one after it");
 check((await was(2, 3)) === "0" && (await cellText(2, 3)) === "01", "a changed number shows the old one before it");
 check(!!(await moved(3, 5)) && (await was(3, 5)) === null, "a long value is marked without the old one");
@@ -227,6 +243,8 @@ check((await ring()) === "1499:2" && (await was(1499, 2)) === "queued", `the cou
 const place = await page.$eval(cell(1499, 2), (e) => e.getBoundingClientRect().bottom / innerHeight);
 check(place > 0.4 && place < 0.85, `mid-sheet, clear of the key strip (${place.toFixed(2)})`);
 await shot("4-table-light");
+await loadMore();
+check((await summary()) === "2 changed" && !!(await moved(1499, 2)), `a page past what was loaded before keeps the marks (${await summary()})`);
 
 // 6. Wide: marks hold their columns when the grid scrolls sideways and back.
 await page.$eval(`${ws} [data-testid="results-grid-wrap"]`, (e) => (e.scrollLeft = 5000));
@@ -258,7 +276,17 @@ check(!(await moved(1, 4)) && (await cellText(1, 4)) === "••••••" &&
 check((await summary()) === null, "on: the count says nothing of it");
 await page.click(presentBtn);
 
-// 9. Dark.
+// 9. A run that dies midway is nothing to compare the next one with.
+await page.click(`${ws} [data-testid="query-tab"][data-title="Query 1"]`);
+await type("SELECT * FROM jobs ORDER BY id LIMIT 30;");
+await reran(run);
+await page.evaluate(() => (window.__DIE__ = true));
+await reran(refresh);
+check(/lost/.test(await page.textContent(ws)), "the run died after some of its rows");
+await reran(refresh);
+check((await summary()) === null, `the next run marks nothing (${await summary()})`);
+
+// 10. Dark.
 await page.click(`${ws} [data-testid="query-tab"][data-title="Query 1"]`);
 await type("SELECT * FROM jobs ORDER BY id DESC LIMIT 12;");
 await reran(run);

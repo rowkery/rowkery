@@ -234,6 +234,22 @@ function blockValue(b: Block, i: number): Value {
   }
 }
 
+/** A mixed column's cell in the block that holds it. */
+function leaf(b: Block | null | undefined, i: number): [Exclude<Block, { kind: WireKind.Mixed }>, number] | null {
+  if (!b) return null;
+  return b.kind === WireKind.Mixed ? leaf(b.parts[b.tags[i]], b.index[i]) : [b, i];
+}
+
+/** Whether two text cells hold the same bytes, decoding neither. */
+function sameBytes(a: StringBlock, i: number, b: StringBlock, j: number): boolean {
+  const from = a.offsets[i];
+  const other = b.offsets[j];
+  const n = a.offsets[i + 1] - from;
+  if (b.offsets[j + 1] - other !== n) return false;
+  for (let k = 0; k < n; k++) if (a.bytes[from + k] !== b.bytes[other + k]) return false;
+  return true;
+}
+
 /** Display text of a block's cell: what `safeFormatCell` prints for its value. */
 function blockText(b: Block, i: number): string {
   switch (b.kind) {
@@ -299,6 +315,12 @@ export class ResultRows {
     r.length = r.order.length;
     r.profiles = base.profiles;
     return r;
+  }
+
+  /** Whether these are `other`'s rows, with or without pages added below. */
+  startsWith(other: ResultRows): boolean {
+    for (let r: ResultRows | null = this; r; r = r.prefixOf) if (r === other) return true;
+    return false;
   }
 
   /** The rows a client sort reads, or these. */
@@ -416,6 +438,38 @@ export class ResultRows {
     if (this.isNull(row, col)) return "";
     const cb = c.columns?.[col];
     return cb ? blockText(cb.block, i) : "";
+  }
+
+  /**
+   * Whether the cell holds what `other`'s does. Text is compared as bytes, so
+   * a big result isn't decoded for it. Undefined when that can't be told:
+   * binary values reach the app as their length and first bytes.
+   */
+  sameCell(row: number, col: number, other: ResultRows, otherRow: number): boolean | undefined {
+    if (this.isNull(row, col) || other.isNull(otherRow, col)) return this.isNull(row, col) === other.isNull(otherRow, col);
+    const a = this.leafAt(row, col);
+    const b = other.leafAt(otherRow, col);
+    if (a && b && "offsets" in a[0].data && "offsets" in b[0].data) return sameBytes(a[0].data, a[1], b[0].data, b[1]);
+    if (this.text(row, col) !== other.text(otherRow, col)) return false;
+    const was = this.binaryKey(row, col);
+    if (was === undefined) return true;
+    if (was !== null) return was === other.binaryKey(otherRow, col);
+    return JSON.stringify(this.get(row, col)) === JSON.stringify(other.get(otherRow, col)) ? undefined : false;
+  }
+
+  /** What tells a binary cell from any other: null when only its first bytes are here. Undefined for other cells. */
+  binaryKey(row: number, col: number): string | null | undefined {
+    const at = this.leafAt(row, col);
+    if (at && at[0].kind !== WireKind.Bytes) return undefined;
+    const v = this.get(row, col);
+    if (!("Bytes" in v)) return undefined;
+    return (v.byteLength ?? v.Bytes.length) > v.Bytes.length ? null : `bytes ${v.Bytes.join()}`;
+  }
+
+  private leafAt(row: number, col: number): ReturnType<typeof leaf> {
+    if (this.base) return this.base.leafAt(this.order![row] ?? -1, col);
+    const c = this.chunkOf(row);
+    return c?.columns ? leaf(c.columns[col]?.block, row - c.start) : null;
   }
 
   /** A numeric cell's value (int8 past 2^53 rounds; fine for profiles); null for NULL, undefined if not a number. */

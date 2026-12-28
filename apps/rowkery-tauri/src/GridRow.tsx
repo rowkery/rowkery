@@ -138,6 +138,7 @@ export const Row = memo(function Row({
         role="gridcell"
         aria-colindex={ci + 2}
         aria-selected={sel || active}
+        aria-label={moved ? `${isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}, was ${clipText(old, CELL_TITLE_CHARS)}` : undefined}
         data-col={ci}
         data-edited={staged ? "" : undefined}
         data-moved={moved ? "" : undefined}
