@@ -183,6 +183,16 @@ A hidden column leaves the SELECT list, so it isn't fetched at all. A small grip
 
 Drag a column's edge to resize it. Rowkery remembers the widths you set for that table, in every window.
 
+A column starts as wide as its first rows need, up to 360 pixels. A column of long IDs, such as UUIDs and hashes, goes past that to show them whole, up to 128 characters.
+
+### Reading long IDs
+
+- When the IDs on screen all start the same, that shared start turns grey, so the part that tells them apart stands out.
+- Select one cell, and the same value elsewhere in its column gets a grey background. This works in every column, not only for IDs.
+- With an ID selected, the other IDs in its column turn grey wherever three or more characters in a row are the same, in the same place.
+
+Query results do the same. Copying always takes the whole value. Nothing is compared in a sensitive column while [Presenting](/sensitive-columns-and-presenting/) is on.
+
 ## Paging
 
 A table tab loads 1,000 rows at a time. Scroll near the end and the next page loads on its own, or click **Load more**. Choose **5000 rows** or **All rows** from the LIMIT on the query line to change the page size.

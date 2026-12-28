@@ -380,6 +380,22 @@
   color: var(--dim);
 }
 
+/* What every ID in view shares, or the selected one has too. */
+.rg-id-same {
+  color: var(--dim);
+}
+
+/* The selected cell's value, elsewhere in its column. */
+.rg-cell.rg-cell-lit {
+  background: var(--fill-h);
+}
+
+.rg-cell.rg-cell-lit.rg-false,
+.rg-cell.rg-cell-lit .rg-ts-date,
+.rg-cell.rg-cell-lit .rg-ts-rest {
+  color: inherit; /* --dim on the wash is under 4.5:1. */
+}
+
 /* The same SQL ran again (rerun.ts): a changed cell is washed, its old value
    struck through beside the new one where it fits; a row that wasn't there is
    washed green. They stay until the next run. */

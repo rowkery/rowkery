@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { idParts } from "./cellTone";
 import { CELL_SHOWN_CHARS, CELL_TITLE_CHARS, clipText, fitsBeside } from "./gridLayout";
 import { HIDDEN_TEXT } from "./presenting";
 import { oldText } from "./rerun";
@@ -25,6 +26,16 @@ function TimestampText({ text }: { text: string }) {
       {m[2]}
       {m[3]}
       {m[4] && <span className="rg-ts-rest">{m[4]}</span>}
+    </>
+  );
+}
+
+/** An ID, the part that tells nothing dimmed. */
+function IdText({ text, shared, against }: { text: string; shared: number; against?: string }) {
+  if (!shared && against === undefined) return <>{text}</>;
+  return (
+    <>
+      {idParts(text, shared, against).map((p, i) => (p.dim ? <span key={i} className="rg-id-same">{p.text}</span> : p.text))}
     </>
   );
 }
@@ -74,6 +85,14 @@ interface RowProps {
   was?: ReadonlyMap<number, string | null>;
   /** The row wasn't in the last run. */
   fresh?: boolean;
+  /** Which columns hold long IDs. */
+  ids: readonly boolean[];
+  /** Per ID column: how many characters every one in view begins with. */
+  shared: readonly number[];
+  /** The selected cell's column when this row holds the same value there, else -1. */
+  litCol: number;
+  /** The selected ID, for the others of its column to be read against. */
+  against?: { col: number; text: string };
 }
 
 /**
@@ -105,6 +124,10 @@ export const Row = memo(function Row({
   looked,
   was,
   fresh,
+  ids,
+  shared,
+  litCol,
+  against,
 }: RowProps) {
   const cells = [];
   for (let ci = c0; ci <= c1; ci++) {
@@ -122,6 +145,8 @@ export const Row = memo(function Row({
     if (sel) cls += " rg-cell-sel";
     if (find) cls += find === "current" ? " rg-find rg-find-current" : " rg-find";
     const hidden = looks.hidden[ci];
+    const lit = litCol === ci && !active && !hidden && !staged;
+    if (lit) cls += " rg-cell-lit";
     if (hidden) cls += " rg-cell-hidden";
     const moved = !hidden && !staged && !!was?.has(ci);
     const old = moved ? oldText(was!.get(ci)!) : "";
@@ -141,6 +166,7 @@ export const Row = memo(function Row({
         aria-label={moved ? `${isNull ? "NULL" : clipText(text, CELL_TITLE_CHARS)}, was ${clipText(old, CELL_TITLE_CHARS)}` : undefined}
         data-col={ci}
         data-edited={staged ? "" : undefined}
+        data-lit={lit ? "" : undefined}
         data-moved={moved ? "" : undefined}
         data-active={active ? "" : undefined}
         data-selected={sel ? "" : undefined}
@@ -159,6 +185,12 @@ export const Row = memo(function Row({
           <span data-testid="rg-null" className="rg-null">NULL</span>
         ) : looks.timestamp[ci] ? (
           <TimestampText text={text} />
+        ) : ids[ci] && !staged && text.length <= CELL_SHOWN_CHARS ? (
+          <IdText
+            text={text}
+            shared={against?.col === ci ? 0 : shared[ci] ?? 0}
+            against={against?.col === ci && !active && litCol !== ci ? against.text : undefined}
+          />
         ) : (
           clipText(text, CELL_SHOWN_CHARS)
         )}
